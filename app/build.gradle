@@ -5,6 +5,11 @@ plugins {
 def appVersionName = providers.gradleProperty("appVersionName").getOrElse("1.0")
 def appVersionCode = providers.gradleProperty("appVersionCode").getOrElse("101").toInteger()
 
+def signingStoreFile = System.getenv("ORBIT_KEYSTORE_FILE")
+def signingStorePassword = System.getenv("ORBIT_KEYSTORE_PASSWORD")
+def signingKeyAlias = System.getenv("ORBIT_KEY_ALIAS")
+def signingKeyPassword = System.getenv("ORBIT_KEY_PASSWORD")
+
 android {
     namespace 'com.orbit.pkgsender'
     compileSdk 35
@@ -15,6 +20,24 @@ android {
         targetSdk 35
         versionCode appVersionCode
         versionName appVersionName
+    }
+
+    signingConfigs {
+        release {
+            if (signingStoreFile && signingStorePassword && signingKeyAlias && signingKeyPassword) {
+                storeFile file(signingStoreFile)
+                storePassword signingStorePassword
+                keyAlias signingKeyAlias
+                keyPassword signingKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
     }
 
     compileOptions {

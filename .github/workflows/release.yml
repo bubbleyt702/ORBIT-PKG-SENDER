@@ -1,0 +1,63 @@
+name: Build ORBIT PKG SENDER
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: orbit-release-main
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Gradle
+        run: |
+          curl -fL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.9/bin" >> "$GITHUB_PATH"
+
+      - name: Calculate next release version
+        id: version
+        shell: bash
+        run: |
+          git fetch --force --tags
+          latest="$(git tag --list 'v[0-9]*.[0-9]*' --sort=-version:refname | head -n 1)"
+          result="$(python3 scripts/next_version.py "$latest")"
+          IFS='|' read -r name code <<< "$result"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "tag=v$name" >> "$GITHUB_OUTPUT"
+
+      - name: Build debug APK
+        run: |
+          gradle --no-daemon assembleDebug \
+            -PappVersionName='${{ steps.version.outputs.name }}' \
+            -PappVersionCode='${{ steps.version.outputs.code }}'
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create '${{ steps.version.outputs.tag }}' \
+            app/build/outputs/apk/debug/app-debug.apk \
+            --target '${{ github.sha }}' \
+            --title 'ORBIT PKG SENDER ${{ steps.version.outputs.tag }}' \
+            --generate-notes

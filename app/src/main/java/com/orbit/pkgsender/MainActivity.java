@@ -152,7 +152,7 @@ public class MainActivity extends Activity {
                 String bgftText = goldHen.startsWith("READY")
                     ? "GoldHEN payload server is ready. The ORBIT BGFT payload sender is not integrated yet."
                     : "GoldHEN payload server is not reporting ready. BGFT fallback is unavailable.";
-                ps4ConnectionStatus.setText("RPI: " + rpi + "\\netaHEN: " + etaHen + "\\nGoldHEN payload server: " + goldHen + "\\n" + bgftText);
+                ps4ConnectionStatus.setText("RPI: " + rpi + "\netaHEN: " + etaHen + "\nGoldHEN payload server: " + goldHen + "\n" + bgftText);
             });
         });
     }

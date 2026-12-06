@@ -76,7 +76,7 @@ public class MainActivity extends Activity {
         ps4AddressInput = new EditText(this);
         ps4AddressInput.setSingleLine(true);
         ps4AddressInput.setHint("PS4 IP address (example: 192.168.0.100)");
-        ps4AddressInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        ps4AddressInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         ps4AddressInput.setText(getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip",""));
         root.addView(ps4AddressInput);
         testPs4Button = button("Check RPI receiver");

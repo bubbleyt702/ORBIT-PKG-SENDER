@@ -27,8 +27,8 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -142,29 +142,67 @@ public class MainActivity extends Activity {
         }
         getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("ps4_ip",address).apply();
         testPs4Button.setEnabled(false);
-        ps4ConnectionStatus.setText("Checking RPI (12800) and GoldHEN BinLoader (9090)…");
+        ps4ConnectionStatus.setText("Checking RPI API and GoldHEN payload-server status…");
         worker.execute(() -> {
-            boolean rpi = isTcpPortOpen(address,12800);
-            boolean binLoader = isTcpPortOpen(address,9090);
+            String rpi = checkRpiApi(address);
+            String etaHen = checkEtaHen(address);
+            String goldHen = checkGoldHenPayloadServer(address);
             runOnUiThread(() -> {
                 testPs4Button.setEnabled(true);
-                String rpiText = rpi ? "RPI port 12800: reachable (API handshake not yet verified)." : "RPI port 12800: not reachable.";
-                String loaderText = binLoader ? "GoldHEN BinLoader port 9090: reachable." : "GoldHEN BinLoader port 9090: not reachable.";
-                String bgftText = binLoader
-                    ? "BGFT fallback readiness: BinLoader is reachable, but ORBIT does not yet have a verified BGFT bridge payload."
-                    : "BGFT fallback readiness: unavailable until a compatible PS4-side bridge is running.";
-                ps4ConnectionStatus.setText(rpiText + "\\n" + loaderText + "\\n" + bgftText);
+                String bgftText = goldHen.startsWith("READY")
+                    ? "GoldHEN payload server is ready. The ORBIT BGFT payload sender is not integrated yet."
+                    : "GoldHEN payload server is not reporting ready. BGFT fallback is unavailable.";
+                ps4ConnectionStatus.setText("RPI: " + rpi + "\\netaHEN: " + etaHen + "\\nGoldHEN payload server: " + goldHen + "\\n" + bgftText);
             });
         });
     }
 
-    private boolean isTcpPortOpen(String address, int port) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(address,port),1800);
-            return true;
-        } catch (Exception ignored) {
-            return false;
+    private String httpGet(String address, int port, String path) {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL("http://" + address + ":" + port + path);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(1800);
+            connection.setReadTimeout(1800);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Accept", "application/json, text/plain, */*");
+            int code = connection.getResponseCode();
+            InputStream stream = code >= 200 && code < 400 ? connection.getInputStream() : connection.getErrorStream();
+            if (stream == null) return "HTTP " + code;
+            try (InputStream in = stream) {
+                byte[] data = new byte[4096];
+                int count = in.read(data);
+                String body = count > 0 ? new String(data, 0, count, StandardCharsets.UTF_8) : "";
+                return "HTTP " + code + " " + body;
+            }
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (connection != null) connection.disconnect();
         }
+    }
+
+    private String checkRpiApi(String address) {
+        String response = httpGet(address, 12800, "/api");
+        if (response == null) return "not detected";
+        String lower = response.toLowerCase(Locale.ROOT);
+        return lower.contains("unsupported method") && lower.contains("fail")
+                ? "ready (API response verified)" : "port responded, API not verified";
+    }
+
+    private String checkEtaHen(String address) {
+        String response = httpGet(address, 12800, "/");
+        return response != null && response.toLowerCase(Locale.ROOT).contains("etahen")
+                ? "detected" : "not detected";
+    }
+
+    private String checkGoldHenPayloadServer(String address) {
+        String response = httpGet(address, 9090, "/status");
+        if (response == null) return "not detected";
+        String normalized = response.replace(" ", "").toLowerCase(Locale.ROOT);
+        return normalized.contains("\\"status\\":\\"ready\\"")
+                ? "READY (status endpoint verified)" : "responded, but not ready";
     }
 
     private boolean isValidIpv4(String value) {

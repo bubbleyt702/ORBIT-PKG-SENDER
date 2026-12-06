@@ -13,6 +13,7 @@ import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -20,6 +21,8 @@ import android.graphics.Color;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -39,7 +42,9 @@ public class MainActivity extends Activity {
     private final ArrayList<PkgEntry> queue = new ArrayList<>();
     private LinearLayout root, packageList, queueList;
     private TextView status, queueStatus;
-    private Button accessButton, scanButton, addQueueButton;
+    private Button accessButton, scanButton, addQueueButton, testPs4Button;
+    private EditText ps4AddressInput;
+    private TextView ps4ConnectionStatus;
     private File downloadsDir;
 
     @Override public void onCreate(Bundle state) {
@@ -62,6 +67,18 @@ public class MainActivity extends Activity {
         title.setTextColor(Color.rgb(12,34,115)); title.setTextSize(25); title.setTypeface(null,1);
         root.addView(title);
         root.addView(text("PS4 package library"));
+        TextView connectionTitle = text("PS4 connection");
+        connectionTitle.setTextSize(18); connectionTitle.setTypeface(null,1); root.addView(connectionTitle);
+        ps4AddressInput = new EditText(this);
+        ps4AddressInput.setSingleLine(true);
+        ps4AddressInput.setHint("PS4 IP address (example: 192.168.0.100)");
+        ps4AddressInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        ps4AddressInput.setText(getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip",""));
+        root.addView(ps4AddressInput);
+        testPs4Button = button("Check RPI receiver");
+        testPs4Button.setOnClickListener(v -> testPs4Receiver()); root.addView(testPs4Button);
+        ps4ConnectionStatus = text("Not checked. Phone and PS4 should be on the same network.");
+        root.addView(ps4ConnectionStatus);
         accessButton = button("Grant access to Downloads");
         accessButton.setOnClickListener(v -> requestStorageAccess()); root.addView(accessButton);
         root.addView(text("Downloads: " + downloadsDir.getAbsolutePath()));
@@ -107,6 +124,49 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); if (accessButton != null) refreshPermissionState(); }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g) {
         super.onRequestPermissionsResult(r,p,g); if (r == REQUEST_STORAGE) refreshPermissionState();
+    }
+
+
+    private void testPs4Receiver() {
+        String address = ps4AddressInput.getText().toString().trim();
+        if (!isValidIpv4(address)) {
+            ps4ConnectionStatus.setText("Enter a valid PS4 IPv4 address.");
+            return;
+        }
+        getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("ps4_ip",address).apply();
+        testPs4Button.setEnabled(false);
+        ps4ConnectionStatus.setText("Checking whether the RPI port is reachable…");
+        worker.execute(() -> {
+            boolean reachable = false;
+            String error = null;
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(address,12800),2500);
+                reachable = true;
+            } catch (Exception e) {
+                error = e.getClass().getSimpleName();
+            }
+            final boolean ok = reachable;
+            final String failure = error;
+            runOnUiThread(() -> {
+                testPs4Button.setEnabled(true);
+                if (ok) {
+                    ps4ConnectionStatus.setText("TCP port 12800 is reachable at " + address + ". This confirms network reachability only, not a successful RPI API handshake.");
+                } else {
+                    ps4ConnectionStatus.setText("Could not reach " + address + ":12800 (" + failure + "). Check the PS4 IP, same Wi-Fi/LAN, and that the RPI receiver is running.");
+                }
+            });
+        });
+    }
+
+    private boolean isValidIpv4(String value) {
+        String[] parts = value.split("\\.",-1);
+        if (parts.length != 4) return false;
+        for (String part : parts) {
+            if (part.isEmpty() || part.length() > 3) return false;
+            try { int n = Integer.parseInt(part); if (n < 0 || n > 255) return false; }
+            catch (NumberFormatException e) { return false; }
+        }
+        return true;
     }
 
     private void scanDownloads() {

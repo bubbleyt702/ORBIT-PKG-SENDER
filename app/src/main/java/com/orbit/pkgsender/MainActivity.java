@@ -311,6 +311,16 @@ public class MainActivity extends Activity {
             long tableSize = entryCount * 0x20L;
             if(tableOffset < headerSize || !rangeFits(tableOffset,tableSize,length))
                 return new PkgValidation(false,"Metadata table points outside the file","");
+            for(long i=0;i<entryCount;i++) {
+                raf.seek(tableOffset + i*0x20L + 0x10L);
+                byte[] entryRange = new byte[8];
+                raf.readFully(entryRange);
+                ByteBuffer entry = ByteBuffer.wrap(entryRange).order(ByteOrder.BIG_ENDIAN);
+                long entryOffset = Integer.toUnsignedLong(entry.getInt());
+                long entrySize = Integer.toUnsignedLong(entry.getInt());
+                if(!rangeFits(entryOffset,entrySize,length))
+                    return new PkgValidation(false,"A metadata entry points outside the file","");
+            }
             if(bodyOffset < 0 || bodySize < 0 || (bodySize > 0 && !rangeFits(bodyOffset,bodySize,length)))
                 return new PkgValidation(false,"Package body range is outside the file","");
             if(contentOffset < 0 || contentSize < 0 || (contentSize > 0 && !rangeFits(contentOffset,contentSize,length)))
@@ -322,7 +332,7 @@ public class MainActivity extends Activity {
                 return new PkgValidation(false,"PFS image range is outside the file","");
             byte[] idBytes = new byte[0x24];
             System.arraycopy(header,0x40,idBytes,0,idBytes.length);
-            String contentId = new String(idBytes,StandardCharsets.US_ASCII).replace("\u0000","").trim();
+            String contentId = new String(idBytes,StandardCharsets.US_ASCII).replace(String.valueOf((char)0),"").trim();
             for(int i=0;i<contentId.length();i++) {
                 char ch=contentId.charAt(i);
                 if(ch < 0x20 || ch > 0x7E) { contentId=""; break; }

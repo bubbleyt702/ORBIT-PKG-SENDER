@@ -17,6 +17,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.text.InputType;
+import android.text.method.DigitsKeyListener;
 import android.graphics.Color;
 import java.io.File;
 import java.io.FileInputStream;
@@ -76,7 +78,8 @@ public class MainActivity extends Activity {
         ps4AddressInput = new EditText(this);
         ps4AddressInput.setSingleLine(true);
         ps4AddressInput.setHint("PS4 IP address (example: 192.168.0.100)");
-        ps4AddressInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        ps4AddressInput.setKeyListener(DigitsKeyListener.getInstance("0123456789."));
+        ps4AddressInput.setRawInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         ps4AddressInput.setText(getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip",""));
         root.addView(ps4AddressInput);
         testPs4Button = button("Check RPI receiver");

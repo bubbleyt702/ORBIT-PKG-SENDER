@@ -21,7 +21,15 @@ The original legacy RPI interface documents `POST /api/install` on port `12800`,
 
 The phone must host the selected package over HTTP so the PS4 can fetch it. The RPI receiver must be active and able to reach the phone.
 
-BGFT is a native PS4 service, not a confirmed general-purpose HTTP endpoint. ORBIT will not invent a BGFT fallback. Any adapter must be based on a verified, compatible interface.
+### DPI-style BGFT fallback
+
+DirectPackageInstaller's documented fallback order is RPI first, etaHEN second, then a PS4-side payload delivered through the GoldHEN/Mira payload loader. Its PS4 payload loads the native BGFT and AppInstUtil libraries and registers/starts the download task on the console. BGFT itself is never called directly by the Android app.
+
+Reference implementation: [DirectPackageInstaller](https://github.com/marcussacana/DirectPackageInstaller), especially `Tasks/Installer.cs`, `Host/PayloadService.cs`, and the `Payload/` source directory.
+
+ORBIT currently has DPI-style receiver health checks for the RPI API, etaHEN, and GoldHEN's `/status` endpoint. **The PS4 payload delivery, BGFT task registration, package metadata handoff, and task-progress tracking are not implemented yet.** A reachable `/status` endpoint is only a readiness signal; it does not mean ORBIT has submitted a BGFT task.
+
+The payload path must be built and validated for the target GoldHEN/firmware combination before ORBIT can claim working BGFT fallback. Do not fall back to BGFT after RPI has accepted a task unless the accepted task has been reconciled, to avoid duplicate submissions.
 
 Package metadata will be shown only when reliably available. Filename-derived hints must be labelled as estimates. A local SHA-256 fingerprint does not prove package validity unless compared with a trusted expected hash.
 

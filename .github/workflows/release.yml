@@ -34,6 +34,25 @@ jobs:
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-8.9/bin" >> "$GITHUB_PATH"
 
+      - name: Prepare persistent Android signing key
+        env:
+          ORBIT_KEYSTORE_BASE64: ${{ secrets.ORBIT_KEYSTORE_BASE64 }}
+          ORBIT_KEYSTORE_PASSWORD: ${{ secrets.ORBIT_KEYSTORE_PASSWORD }}
+          ORBIT_KEY_ALIAS: ${{ secrets.ORBIT_KEY_ALIAS }}
+          ORBIT_KEY_PASSWORD: ${{ secrets.ORBIT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ORBIT_KEYSTORE_BASE64" ] || [ -z "$ORBIT_KEYSTORE_PASSWORD" ] || [ -z "$ORBIT_KEY_ALIAS" ] || [ -z "$ORBIT_KEY_PASSWORD" ]; then
+            echo "::error::Persistent signing is not configured. Add ORBIT_KEYSTORE_BASE64, ORBIT_KEYSTORE_PASSWORD, ORBIT_KEY_ALIAS and ORBIT_KEY_PASSWORD in GitHub repository Actions secrets."
+            exit 1
+          fi
+          printf '%s' "$ORBIT_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/orbit-release.jks"
+          test -s "$RUNNER_TEMP/orbit-release.jks"
+          echo "ORBIT_KEYSTORE_FILE=$RUNNER_TEMP/orbit-release.jks" >> "$GITHUB_ENV"
+          echo "ORBIT_KEYSTORE_PASSWORD=$ORBIT_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ORBIT_KEY_ALIAS=$ORBIT_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "ORBIT_KEY_PASSWORD=$ORBIT_KEY_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Calculate next release version
         id: version
         shell: bash
@@ -46,9 +65,9 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "tag=v$name" >> "$GITHUB_OUTPUT"
 
-      - name: Build debug APK
+      - name: Build signed release APK
         run: |
-          gradle --no-daemon assembleDebug \
+          gradle --no-daemon assembleRelease \
             -PappVersionName='${{ steps.version.outputs.name }}' \
             -PappVersionCode='${{ steps.version.outputs.code }}'
 
@@ -57,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create '${{ steps.version.outputs.tag }}' \
-            app/build/outputs/apk/debug/app-debug.apk \
+            app/build/outputs/apk/release/app-release.apk \
             --target '${{ github.sha }}' \
             --title 'ORBIT PKG SENDER ${{ steps.version.outputs.tag }}' \
             --generate-notes

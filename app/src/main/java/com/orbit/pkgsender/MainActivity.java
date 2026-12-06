@@ -1,21 +1,24 @@
 package com.orbit.pkgsender;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.view.Gravity;
+import android.os.Environment;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.graphics.Color;
 
-import androidx.documentfile.provider.DocumentFile;
-
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -28,7 +31,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
-    private static final int PICK_DOWNLOADS = 41;
+    private static final int REQUEST_STORAGE = 52;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ArrayList<PkgEntry> packages = new ArrayList<>();
     private final ArrayList<CheckBox> packageChecks = new ArrayList<>();
@@ -36,12 +39,16 @@ public class MainActivity extends Activity {
     private LinearLayout packageList;
     private TextView status;
     private TextView folderLabel;
-    private Uri folderUri;
+    private Button accessButton;
+    private Button scanButton;
+    private File downloadsDir;
 
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         buildUi();
+        refreshPermissionState();
     }
 
     private void buildUi() {
@@ -59,25 +66,23 @@ public class MainActivity extends Activity {
         title.setTypeface(null, 1);
         root.addView(title);
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("PS4 package library");
+        TextView subtitle = text("PS4 package library");
         subtitle.setTextColor(Color.rgb(80, 91, 115));
-        subtitle.setTextSize(14);
         addGap();
         root.addView(subtitle);
 
-        Button choose = button("Select Downloads folder");
-        choose.setOnClickListener(v -> chooseFolder());
-        root.addView(choose);
+        accessButton = button("Grant access to Downloads");
+        accessButton.setOnClickListener(v -> requestStorageAccess());
+        root.addView(accessButton);
 
-        folderLabel = text("No folder selected");
+        folderLabel = text("Downloads: " + downloadsDir.getAbsolutePath());
         root.addView(folderLabel);
 
-        Button scan = button("Scan for PKG files");
-        scan.setOnClickListener(v -> scanFolder());
-        root.addView(scan);
+        scanButton = button("Scan Downloads");
+        scanButton.setOnClickListener(v -> scanDownloads());
+        root.addView(scanButton);
 
-        status = text("Select your Downloads folder to begin.");
+        status = text("Grant file access once, then scan Downloads.");
         status.setTextColor(Color.rgb(34, 57, 112));
         root.addView(status);
 
@@ -89,35 +94,70 @@ public class MainActivity extends Activity {
         packageList = new LinearLayout(this);
         packageList.setOrientation(LinearLayout.VERTICAL);
         root.addView(packageList);
-
         setContentView(scroll);
     }
 
-    private void chooseFolder() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        startActivityForResult(intent, PICK_DOWNLOADS);
+    private void refreshPermissionState() {
+        boolean granted = hasStorageAccess();
+        accessButton.setVisibility(granted ? View.GONE : View.VISIBLE);
+        scanButton.setEnabled(granted);
+        if (granted) {
+            status.setText("Access granted. Ready to scan Downloads and every subfolder.");
+        } else {
+            status.setText("Android requires All files access to scan the complete Downloads folder.");
+        }
+    }
+
+    private boolean hasStorageAccess() {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+        if (Build.VERSION.SDK_INT >= 23) {
+            return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void requestStorageAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivityForResult(intent, REQUEST_STORAGE);
+            } catch (Exception e) {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                startActivityForResult(intent, REQUEST_STORAGE);
+            }
+        } else if (Build.VERSION.SDK_INT >= 23) {
+            requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_STORAGE);
+        } else {
+            refreshPermissionState();
+        }
     }
 
     @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == PICK_DOWNLOADS && resultCode == Activity.RESULT_OK && data != null) {
-            folderUri = data.getData();
-            int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            getContentResolver().takePersistableUriPermission(folderUri, flags);
-            DocumentFile folder = DocumentFile.fromTreeUri(this, folderUri);
-            folderLabel.setText(folder == null ? "Selected folder unavailable" : "Folder: " + folder.getName());
-            scanFolder();
-        }
+    protected void onResume() {
+        super.onResume();
+        if (accessButton != null) refreshPermissionState();
     }
 
-    private void scanFolder() {
-        if (folderUri == null) {
-            status.setText("Select the Downloads folder first.");
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_STORAGE) refreshPermissionState();
+    }
+
+    private void scanDownloads() {
+        if (!hasStorageAccess()) {
+            refreshPermissionState();
+            status.setText("Grant All files access before scanning.");
             return;
         }
-        status.setText("Scanning PKG files and checking duplicates…");
+        if (!downloadsDir.exists() || !downloadsDir.isDirectory()) {
+            status.setText("Downloads folder was not found: " + downloadsDir.getAbsolutePath());
+            return;
+        }
+
+        status.setText("Scanning Downloads and all subfolders. Calculating SHA-256…");
         packageList.removeAllViews();
         packages.clear();
         packageChecks.clear();
@@ -125,44 +165,36 @@ public class MainActivity extends Activity {
         worker.execute(() -> {
             ArrayList<PkgEntry> found = new ArrayList<>();
             Set<String> hashes = new HashSet<>();
-            DocumentFile folder = DocumentFile.fromTreeUri(this, folderUri);
-            if (folder != null) scanRecursive(folder, found, hashes);
-
+            scanRecursive(downloadsDir, found, hashes);
             runOnUiThread(() -> {
                 packages.addAll(found);
                 for (PkgEntry entry : packages) addPackageRow(entry);
-                status.setText(found.size() + " unique PKG file(s) found. Duplicates with matching SHA-256 were hidden.");
-                if (found.isEmpty()) {
-                    TextView empty = text("No .pkg files found in this folder or its subfolders.");
-                    packageList.addView(empty);
-                }
+                status.setText(found.size() + " unique PKG file(s) found in Downloads and subfolders. Matching SHA-256 duplicates are hidden.");
+                if (found.isEmpty()) packageList.addView(text("No .pkg files found in Downloads or its subfolders."));
             });
         });
     }
 
-    private void scanRecursive(DocumentFile dir, ArrayList<PkgEntry> found, Set<String> hashes) {
-        DocumentFile[] children = dir.listFiles();
+    private void scanRecursive(File dir, ArrayList<PkgEntry> found, Set<String> hashes) {
+        File[] children = dir.listFiles();
         if (children == null) return;
-        for (DocumentFile child : children) {
+        for (File child : children) {
             if (child.isDirectory()) {
                 scanRecursive(child, found, hashes);
-            } else if (child.isFile() && child.getName() != null && child.getName().toLowerCase(Locale.ROOT).endsWith(".pkg")) {
+            } else if (child.isFile() && child.getName().toLowerCase(Locale.ROOT).endsWith(".pkg")) {
                 try {
                     String hash = sha256(child);
-                    if (hashes.add(hash)) {
-                        found.add(new PkgEntry(child, hash));
-                    }
+                    if (hashes.add(hash)) found.add(new PkgEntry(child, hash));
                 } catch (Exception ignored) {
-                    // An unreadable file is omitted rather than treated as verified.
+                    // Skip unreadable files rather than claiming they were checked.
                 }
             }
         }
     }
 
-    private String sha256(DocumentFile file) throws Exception {
+    private String sha256(File file) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (InputStream in = getContentResolver().openInputStream(file.getUri())) {
-            if (in == null) throw new IllegalStateException("Cannot open file");
+        try (InputStream in = new FileInputStream(file)) {
             byte[] buffer = new byte[1024 * 512];
             int read;
             while ((read = in.read(buffer)) != -1) digest.update(buffer, 0, read);
@@ -205,7 +237,6 @@ public class MainActivity extends Activity {
     private String formatSize(long bytes) {
         if (bytes < 1024L) return bytes + " B";
         if (bytes < 1024L * 1024L) return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
-        if (bytes < 1024L * 1024L * 1024L) return String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
         return String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
@@ -248,9 +279,9 @@ public class MainActivity extends Activity {
     }
 
     private static class PkgEntry {
-        final DocumentFile file;
+        final File file;
         final String sha256;
-        PkgEntry(DocumentFile file, String sha256) {
+        PkgEntry(File file, String sha256) {
             this.file = file;
             this.sha256 = sha256;
         }

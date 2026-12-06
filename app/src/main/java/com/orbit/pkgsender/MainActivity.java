@@ -21,6 +21,10 @@ import android.graphics.Color;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.security.MessageDigest;
@@ -182,8 +186,12 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 packages.addAll(found);
                 for (PkgEntry e : packages) addPackageRow(e);
-                scanButton.setEnabled(true); addQueueButton.setEnabled(!packages.isEmpty());
-                status.setText(found.size()+" unique PKG file(s) found. Matching SHA-256 duplicates are hidden.");
+                scanButton.setEnabled(true);
+                boolean hasValid = false;
+                int validCount = 0, invalidCount = 0;
+                for(PkgEntry entry:packages) { if(entry.validation.valid) { hasValid=true; validCount++; } else invalidCount++; }
+                addQueueButton.setEnabled(hasValid);
+                status.setText(found.size()+" unique PKG file(s): "+validCount+" structurally valid, "+invalidCount+" invalid. Matching SHA-256 duplicates are hidden.");
                 if (found.isEmpty()) packageList.addView(text("No .pkg files found."));
             });
         });
@@ -193,7 +201,14 @@ public class MainActivity extends Activity {
         for(File f:children) {
             if(f.isDirectory()) scanRecursive(f,found,hashes);
             else if(f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".pkg")) {
-                try { String h=sha256(f); if(hashes.add(h)) found.add(new PkgEntry(f,h)); } catch(Exception ignored) { }
+                try {
+                    PkgValidation validation = validatePkg(f);
+                    String h=sha256(f);
+                    if(hashes.add(h)) found.add(new PkgEntry(f,h,validation));
+                } catch(Exception ex) {
+                    PkgValidation invalid = new PkgValidation(false,"Could not read package: "+ex.getClass().getSimpleName(),"");
+                    try { String h=sha256(f); if(hashes.add(h)) found.add(new PkgEntry(f,h,invalid)); } catch(Exception ignored) { }
+                }
             }
         }
     }
@@ -207,16 +222,32 @@ public class MainActivity extends Activity {
     private void addPackageRow(PkgEntry e) {
         LinearLayout card=card(packageList);
         CheckBox c=new CheckBox(this); c.setText(e.file.getName()); c.setTextColor(Color.rgb(25,36,62)); c.setTextSize(14);
+        c.setEnabled(e.validation.valid);
+        if(!e.validation.valid) c.setText(e.file.getName()+" (not queueable)");
         card.addView(c); packageChecks.add(c);
         TextView detail=text(formatSize(e.file.length())+" • "+packageHint(e.file.getName()));
         detail.setTextSize(12); card.addView(detail);
+        TextView validation=text((e.validation.valid?"VALID PS4 PKG STRUCTURE":"INVALID / INCOMPLETE PKG")+" • "+e.validation.message);
+        validation.setTextSize(12);
+        validation.setTextColor(e.validation.valid?Color.rgb(20,125,75):Color.rgb(180,45,45));
+        card.addView(validation);
+        if(e.validation.valid && !e.validation.contentId.isEmpty()) {
+            TextView content=text("Content ID: "+e.validation.contentId);
+            content.setTextSize(11); card.addView(content);
+        }
     }
     private void addSelectedToQueue() {
         int added=0;
         for(int i=0;i<packageChecks.size();i++) if(packageChecks.get(i).isChecked()) {
             PkgEntry e=packages.get(i); boolean duplicate=false;
             for(PkgEntry q:queue) if(q.sha256.equals(e.sha256)){duplicate=true;break;}
-            if(!duplicate && e.file.isFile()){queue.add(e);added++;}
+            if(!duplicate && e.file.isFile() && e.validation.valid) {
+                try {
+                    PkgValidation current = validatePkg(e.file);
+                    String currentHash = sha256(e.file);
+                    if(current.valid && currentHash.equals(e.sha256)) { queue.add(new PkgEntry(e.file,e.sha256,current)); added++; }
+                } catch(Exception ignored) { }
+            }
             packageChecks.get(i).setChecked(false);
         }
         saveQueue(); renderQueue();
@@ -242,7 +273,9 @@ public class MainActivity extends Activity {
         int n=p.getInt("count",0);
         for(int i=0;i<n;i++){
             String path=p.getString("path_"+i,null), hash=p.getString("hash_"+i,null);
-            if(path!=null&&hash!=null){File f=new File(path);if(f.isFile())queue.add(new PkgEntry(f,hash));}
+            if(path!=null&&hash!=null){File f=new File(path);if(f.isFile()) {
+                try { PkgValidation v=validatePkg(f); if(v.valid && sha256(f).equals(hash)) queue.add(new PkgEntry(f,hash,v)); } catch(Exception ignored) { }
+            }}
         }
     }
     private void saveQueue() {
@@ -257,6 +290,51 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(5),0,dp(5));
         parent.addView(c,p);return c;
     }
+    private PkgValidation validatePkg(File file) throws Exception {
+        final long headerSize = 0x1000L;
+        try(RandomAccessFile raf = new RandomAccessFile(file,"r")) {
+            long length = raf.length();
+            if(length < headerSize) return new PkgValidation(false,"File is smaller than the 0x1000-byte PS4 PKG header","");
+            byte[] header = new byte[(int)headerSize];
+            raf.readFully(header);
+            ByteBuffer b = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN);
+            long magic = Integer.toUnsignedLong(b.getInt(0x00));
+            if(magic != 0x7F434E54L) return new PkgValidation(false,"PS4 PKG magic number does not match","");
+            long entryCount = Integer.toUnsignedLong(b.getInt(0x10));
+            long tableOffset = Integer.toUnsignedLong(b.getInt(0x18));
+            long bodyOffset = b.getLong(0x20);
+            long bodySize = b.getLong(0x28);
+            long contentOffset = b.getLong(0x30);
+            long contentSize = b.getLong(0x38);
+            if(entryCount == 0 || entryCount > 1000000L)
+                return new PkgValidation(false,"Metadata entry count is missing or unreasonable","");
+            long tableSize = entryCount * 0x20L;
+            if(tableOffset < headerSize || !rangeFits(tableOffset,tableSize,length))
+                return new PkgValidation(false,"Metadata table points outside the file","");
+            if(bodyOffset < 0 || bodySize < 0 || (bodySize > 0 && !rangeFits(bodyOffset,bodySize,length)))
+                return new PkgValidation(false,"Package body range is outside the file","");
+            if(contentOffset < 0 || contentSize < 0 || (contentSize > 0 && !rangeFits(contentOffset,contentSize,length)))
+                return new PkgValidation(false,"Content range is outside the file","");
+            long pfsCount = Integer.toUnsignedLong(b.getInt(0x404));
+            long pfsOffset = b.getLong(0x410);
+            long pfsSize = b.getLong(0x418);
+            if(pfsCount > 0 && (pfsOffset < 0 || pfsSize <= 0 || !rangeFits(pfsOffset,pfsSize,length)))
+                return new PkgValidation(false,"PFS image range is outside the file","");
+            byte[] idBytes = new byte[0x24];
+            System.arraycopy(header,0x40,idBytes,0,idBytes.length);
+            String contentId = new String(idBytes,StandardCharsets.US_ASCII).replace("\u0000","").trim();
+            for(int i=0;i<contentId.length();i++) {
+                char ch=contentId.charAt(i);
+                if(ch < 0x20 || ch > 0x7E) { contentId=""; break; }
+            }
+            return new PkgValidation(true,"Header and metadata ranges are structurally consistent",contentId);
+        }
+    }
+
+    private boolean rangeFits(long offset,long size,long fileLength) {
+        return offset >= 0 && size >= 0 && offset <= fileLength && size <= fileLength-offset;
+    }
+
     private String packageHint(String name) {
         String u=name.toUpperCase(Locale.ROOT);Matcher m=Pattern.compile("CUSA[0-9]{5}").matcher(u);
         String id=m.find()?m.group():"Title ID not identified";
@@ -278,8 +356,12 @@ public class MainActivity extends Activity {
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
     @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+    private static class PkgValidation {
+        final boolean valid; final String message; final String contentId;
+        PkgValidation(boolean ok,String msg,String id){valid=ok;message=msg;contentId=id;}
+    }
     private static class PkgEntry {
-        final File file; final String sha256;
-        PkgEntry(File f,String h){file=f;sha256=h;}
+        final File file; final String sha256; final PkgValidation validation;
+        PkgEntry(File f,String h,PkgValidation v){file=f;sha256=h;validation=v;}
     }
 }

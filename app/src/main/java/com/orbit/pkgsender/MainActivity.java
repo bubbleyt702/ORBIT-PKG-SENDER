@@ -82,7 +82,7 @@ public class MainActivity extends Activity {
         ps4AddressInput.setRawInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         ps4AddressInput.setText(getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip",""));
         root.addView(ps4AddressInput);
-        testPs4Button = button("Check RPI receiver");
+        testPs4Button = button("Check PS4 services");
         testPs4Button.setOnClickListener(v -> testPs4Receiver()); root.addView(testPs4Button);
         ps4ConnectionStatus = text("Not checked. Phone and PS4 should be on the same network.");
         root.addView(ps4ConnectionStatus);
@@ -142,27 +142,29 @@ public class MainActivity extends Activity {
         }
         getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("ps4_ip",address).apply();
         testPs4Button.setEnabled(false);
-        ps4ConnectionStatus.setText("Checking whether the RPI port is reachable…");
+        ps4ConnectionStatus.setText("Checking RPI (12800) and GoldHEN BinLoader (9090)…");
         worker.execute(() -> {
-            boolean reachable = false;
-            String error = null;
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress(address,12800),2500);
-                reachable = true;
-            } catch (Exception e) {
-                error = e.getClass().getSimpleName();
-            }
-            final boolean ok = reachable;
-            final String failure = error;
+            boolean rpi = isTcpPortOpen(address,12800);
+            boolean binLoader = isTcpPortOpen(address,9090);
             runOnUiThread(() -> {
                 testPs4Button.setEnabled(true);
-                if (ok) {
-                    ps4ConnectionStatus.setText("TCP port 12800 is reachable at " + address + ". This confirms network reachability only, not a successful RPI API handshake.");
-                } else {
-                    ps4ConnectionStatus.setText("Could not reach " + address + ":12800 (" + failure + "). Check the PS4 IP, same Wi-Fi/LAN, and that the RPI receiver is running.");
-                }
+                String rpiText = rpi ? "RPI port 12800: reachable (API handshake not yet verified)." : "RPI port 12800: not reachable.";
+                String loaderText = binLoader ? "GoldHEN BinLoader port 9090: reachable." : "GoldHEN BinLoader port 9090: not reachable.";
+                String bgftText = binLoader
+                    ? "BGFT fallback readiness: BinLoader is reachable, but ORBIT does not yet have a verified BGFT bridge payload."
+                    : "BGFT fallback readiness: unavailable until a compatible PS4-side bridge is running.";
+                ps4ConnectionStatus.setText(rpiText + "\\n" + loaderText + "\\n" + bgftText);
             });
         });
+    }
+
+    private boolean isTcpPortOpen(String address, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address,port),1800);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private boolean isValidIpv4(String value) {

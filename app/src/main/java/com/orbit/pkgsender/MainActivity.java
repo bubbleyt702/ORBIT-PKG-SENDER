@@ -201,7 +201,7 @@ public class MainActivity extends Activity {
         String response = httpGet(address, 9090, "/status");
         if (response == null) return "not detected";
         String normalized = response.replace(" ", "").toLowerCase(Locale.ROOT);
-        return normalized.contains("\\"status\\":\\"ready\\"")
+        return normalized.contains("status") && normalized.contains("ready")
                 ? "READY (status endpoint verified)" : "responded, but not ready";
     }
 

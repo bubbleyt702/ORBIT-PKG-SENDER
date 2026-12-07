@@ -605,7 +605,7 @@ public class MainActivity extends Activity {
                     startTransferButton.setEnabled(false);
                     stopServerButton.setEnabled(true);
                     ps4ConnectionStatus.setText("Connected");
-                    status.setText("Transfer started: " + (activeTaskTitle.isEmpty()?entry.file.getName():activeTaskTitle+" • "+entry.file.getName()) + "\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\nKeep ORBIT open until the PS4 finishes downloading.");
+                    status.setText("Transfer started: " + (activeTaskTitle.isEmpty()?entry.file.getName():activeTaskTitle+" • "+entry.file.getName()) + "\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\nYou can leave ORBIT in the background. Keep Wi-Fi connected.");
                     queueStatus.setText("BGFT task " + taskId + " started • monitoring PS4 download progress");
                     updateTaskControlButtons();
                     taskProgressHandler.removeCallbacks(progressPoll);
@@ -778,6 +778,7 @@ public class MainActivity extends Activity {
             status.setText(status.getText()+" Starting the next package in FIFO order…");
             taskProgressHandler.postDelayed(() -> { if(activeTaskId<0 && !queue.isEmpty()) startTransfer(); },1500);
         }
+        if(isDestroyed()) worker.shutdown();
     }
 
     private void updateTaskControlButtons() {
@@ -1287,7 +1288,7 @@ public class MainActivity extends Activity {
     }
 
     private String startBgftTaskWithRetry(String ps4,int taskId) {
-        String body="{\\"task_id\\":"+taskId+"}";
+        String body="{\"task_id\":"+taskId+"}";
         String response=null;
         for(int attempt=0;attempt<3;attempt++) {
             response=postJson(ps4,"/api/start_task",body);
@@ -1480,7 +1481,7 @@ public class MainActivity extends Activity {
         p.setMargins(0,dp(3),0,dp(3)); t.setLayoutParams(p); return t;
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
-    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);taskProgressHandler.removeCallbacks(progressPoll);if(activeTaskId<0){stopPkgServer();TransferKeepAliveService.stop(this);}if(updateReceiver!=null)try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);if(activeTaskId<0){taskProgressHandler.removeCallbacks(progressPoll);stopPkgServer();TransferKeepAliveService.stop(this);worker.shutdownNow();}if(updateReceiver!=null)try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}super.onDestroy();}
     private static class PkgValidation {
         final boolean valid; final String message; final String contentId;
         PkgValidation(boolean ok,String msg,String id){valid=ok;message=msg;contentId=id;}

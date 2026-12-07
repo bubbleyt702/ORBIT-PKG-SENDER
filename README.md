@@ -4,9 +4,11 @@ An original Android companion project for managing PS4 PKG files over a local ne
 
 ## Current implementation status
 
-The first source milestone contains the Android project, light-theme scanner UI, Downloads-folder selection, recursive `.pkg` discovery, SHA-256-based duplicate filtering, a custom vector app icon, and the automated build/release workflow.
+The current implementation includes the light-theme Downloads scanner, recursive PKG discovery, SHA-256 duplicate filtering, structural PKG validation, PS4 auto-discovery, an HTTP file server with range support, RPI submission to PS4 BGFT, persistent FIFO queue state, limited transfer history, and detailed error reporting.
 
-**The RPI sending engine, persistent background queue, receiver progress parser, and install-history flow are not implemented yet.** The current APK, if the initial build passes, is a scanner prototype and must not be treated as a completed package sender.
+The app now polls the RPI `/api/get_task_progress` endpoint and displays reported download percentage, transferred bytes, speed, and remaining time when the receiver provides valid totals. It persists the active BGFT task ID and source file so it can restore the same task after an app restart. If the PS4 or RPI becomes unreachable, ORBIT retries progress checks against that same task and never blindly registers a replacement. If the phone's local IP changes or the source file is missing/changed, recovery stops and asks for attention rather than risking a duplicate task.
+
+PKG identification currently extracts the Title ID when it is present in the header Content ID. The RPI receiver can additionally return the package title from PS4-side metadata when a transfer is registered. Package type inferred from filenames remains explicitly a hint; required firmware and full package metadata are not yet reliably exposed by the Android scanner. Structural validation is not a Sony signature check and does not prove every package payload is valid.
 
 ## Requirements planned for the sender
 

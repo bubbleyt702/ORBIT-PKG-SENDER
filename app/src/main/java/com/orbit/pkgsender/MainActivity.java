@@ -722,6 +722,7 @@ public class MainActivity extends Activity {
         if (!hasStorageAccess()) { refreshPermissionState(); status.setText("Grant All files access before scanning."); return; }
         if (!downloadsDir.isDirectory()) { status.setText("Downloads folder not found."); return; }
         scanButton.setEnabled(false); addQueueButton.setEnabled(false);
+        status.setVisibility(View.VISIBLE);
         status.setText("Scanning Downloads and subfolders. Calculating SHA-256…");
         packageList.removeAllViews(); packages.clear(); packageChecks.clear();
         worker.execute(() -> {
@@ -793,6 +794,7 @@ public class MainActivity extends Activity {
             packageChecks.get(i).setChecked(false);
         }
         saveQueue(); renderQueue();
+        status.setVisibility(View.VISIBLE);
         status.setText(added+" package(s) added. Existing queue duplicates were skipped.");
     }
     private void loadTransferHistory() {

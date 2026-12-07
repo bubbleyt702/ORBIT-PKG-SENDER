@@ -365,6 +365,7 @@ public class MainActivity extends Activity {
             Intent install=new Intent(Intent.ACTION_INSTALL_PACKAGE);
             install.setData(apkUri); install.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(install);
+            pendingUpdateApk=null;
         } catch(Exception e) {
             android.widget.Toast.makeText(this,"Could not open Android installer: "+e.getMessage(),android.widget.Toast.LENGTH_LONG).show();
         }

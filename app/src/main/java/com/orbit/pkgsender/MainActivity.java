@@ -4,12 +4,15 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.database.Cursor;
 import androidx.core.content.FileProvider;
+import androidx.core.app.NotificationCompat;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -87,6 +90,8 @@ public class MainActivity extends Activity {
     private TextView ps4ConnectionStatus;
     private LinearLayout historyList;
     private final ArrayList<String> transferHistory = new ArrayList<>();
+    private final ArrayList<String> completedTransfers = new ArrayList<>();
+    private LinearLayout completedHistoryList;
     private final Handler reconnectHandler = new Handler(Looper.getMainLooper());
     private final Handler taskProgressHandler = new Handler(Looper.getMainLooper());
     private int activeTaskId = -1;
@@ -116,6 +121,7 @@ public class MainActivity extends Activity {
         downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         loadQueue();
         loadTransferHistory();
+        loadCompletedTransfers();
         updateDownloadId=getSharedPreferences(PREFS,MODE_PRIVATE).getLong("update_download_id",-1L);
         String savedPendingUpdate=getSharedPreferences(PREFS,MODE_PRIVATE).getString("pending_update_apk","");
         if(!savedPendingUpdate.isEmpty()) pendingUpdateApk=new File(savedPendingUpdate);
@@ -269,7 +275,16 @@ public class MainActivity extends Activity {
         historyCard.addView(clearHistoryButton);
         renderTransferHistory();
 
-        TextView note=text("RPI sends packages to PS4 BGFT. Keep ORBIT open and connected to the same Wi-Fi until the PS4 finishes downloading.");
+        LinearLayout completedCard=card(root);
+        sectionTitle(completedCard,"Completed downloads","Packages whose PS4 BGFT download reached completion. This does not confirm installation.");
+        completedHistoryList=new LinearLayout(this); completedHistoryList.setOrientation(LinearLayout.VERTICAL);
+        completedCard.addView(completedHistoryList);
+        Button clearCompletedButton=button("Clear completed downloads");
+        clearCompletedButton.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear completed downloads?").setMessage("This only clears ORBIT history. It does not remove anything from your PS4.").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{completedTransfers.clear();getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove("completed_transfers").apply();renderCompletedTransfers();}).show());
+        completedCard.addView(clearCompletedButton);
+        renderCompletedTransfers();
+
+        TextView note=text("RPI sends packages to PS4 BGFT. The foreground transfer service keeps the phone file server available while the PS4 downloads.");
         note.setTextSize(11); note.setTextColor(themeColor(Color.rgb(120,132,151),Color.rgb(151,164,186)));
         note.setPadding(dp(5),dp(8),dp(5),dp(4)); root.addView(note);
         setContentView(scroll);
@@ -541,6 +556,9 @@ public class MainActivity extends Activity {
         PkgEntry entry = queue.get(0);
         if (!entry.file.isFile()) { status.setText("The queued PKG file no longer exists."); return; }
         startTransferButton.setEnabled(false);
+        requestNotificationPermissionIfNeeded();
+        try { TransferKeepAliveService.start(this,entry.file.getName()); }
+        catch(Exception serviceError) { startTransferButton.setEnabled(!queue.isEmpty()); status.setText("Could not start background transfer service: "+serviceError.getMessage()); return; }
         status.setText("Verifying package and starting the phone file server…");
         worker.execute(() -> {
             try {
@@ -562,9 +580,11 @@ public class MainActivity extends Activity {
                 if (!taskMatcher.find()) throw new Exception("RPI response did not include a task ID: " + installResponse);
                 int taskId = Integer.parseInt(taskMatcher.group(1));
                 if (taskId < 0) throw new Exception("PS4 reported that this package is already installed or has no new BGFT task.");
-                String startResponse = postJson(ps4, "/api/start_task", "{\"task_id\":" + taskId + "}");
-                if (startResponse == null || !Pattern.compile("\"status\"\\s*:\\s*\"success\"", Pattern.CASE_INSENSITIVE).matcher(startResponse).find())
-                    throw new Exception("RPI registered task " + taskId + " but did not confirm start: " + startResponse);
+                activeTaskId=taskId; activeTaskHash=entry.sha256; activeTaskPhoneIp=phoneIp;
+                try { activeTaskTitle=new JSONObject(installResponse).optString("title",""); } catch(Exception ignored) { activeTaskTitle=""; }
+                getSharedPreferences(PREFS,MODE_PRIVATE).edit().putInt("active_task_id",taskId).putString("active_task_path",entry.file.getAbsolutePath()).putString("active_task_hash",entry.sha256).putString("active_task_phone_ip",phoneIp).putString("active_task_title",activeTaskTitle).putString("active_task_ps4_ip",ps4).putBoolean("active_task_paused",false).apply();
+                String startResponse = startBgftTaskWithRetry(ps4,taskId);
+                if (!rpiActionSucceeded(startResponse)) throw new Exception("RPI registered task " + taskId + " but could not confirm start after safe retries. The existing task was saved for recovery; ORBIT will not register a duplicate. Last response: " + startResponse);
                 activeTaskId = taskId;
                 activeTaskPaused = false;
                 progressRetryCount = 0;
@@ -595,7 +615,10 @@ public class MainActivity extends Activity {
                 String detail = e.getClass().getSimpleName() + ": " + (e.getMessage() == null ? "No additional error details" : e.getMessage());
                 addTransferHistory(entry.file.getName(), "Failed • " + detail);
                 runOnUiThread(() -> {
-                    startTransferButton.setEnabled(!queue.isEmpty());
+                    startTransferButton.setEnabled(!queue.isEmpty() && activeTaskId<0);
+                    if(activeTaskId>=0) { updateTaskControlButtons(); taskProgressHandler.removeCallbacks(progressPoll); taskProgressHandler.postDelayed(progressPoll,5000); }
+                    else TransferKeepAliveService.stop(this);
+                    notifyTransferResult("Transfer failed",entry.file.getName()+" • "+detail,false);
                     status.setText("Transfer failed\nTechnical detail: " + detail);
                 });
             }
@@ -667,6 +690,8 @@ public class MainActivity extends Activity {
                     if(error!=0) {
                         status.setText("BGFT task " + taskId + " reported error 0x" + Integer.toHexString(error).toUpperCase(Locale.ROOT) + ". Task is preserved for inspection; no duplicate retry was submitted.");
                         addTransferHistory(activeTaskFileName(),"Needs attention • BGFT error 0x"+Integer.toHexString(error).toUpperCase(Locale.ROOT));
+                        notifyTransferResult("PS4 transfer failed",activeTaskFileName()+" • BGFT error 0x"+Integer.toHexString(error).toUpperCase(Locale.ROOT),false);
+                        TransferKeepAliveService.stop(this);
                         return;
                     }
                     long total=parseProgressNumber(data.opt("length_total"));
@@ -734,12 +759,15 @@ public class MainActivity extends Activity {
         for(int i=0;i<queue.size();i++) if(queue.get(i).sha256.equals(activeTaskHash)) { queue.remove(i); break; }
         saveQueue();
         addTransferHistory(fileName,"Download completed • BGFT task "+taskId);
+        addCompletedTransfer(fileName,"BGFT task "+taskId);
+        notifyTransferResult("PS4 download completed",fileName+" has finished downloading to the PS4.",true);
         activeTaskId=-1; activeTaskHash=""; activeTaskPhoneIp=""; previousTransferred=-1L; previousProgressAt=0L;
         getSharedPreferences(PREFS,MODE_PRIVATE).edit()
             .remove("active_task_id").remove("active_task_path").remove("active_task_hash")
             .remove("active_task_phone_ip").remove("active_task_title").remove("active_task_ps4_ip").remove("active_task_paused").apply();
         taskProgressHandler.removeCallbacks(progressPoll);
         stopPkgServer();
+        TransferKeepAliveService.stop(this);
         activeTaskPaused=false;
         progressRetryCount=0;
         updateTaskControlButtons();
@@ -823,6 +851,7 @@ public class MainActivity extends Activity {
                 activeTaskId=-1; activeTaskHash=""; activeTaskPhoneIp=""; activeTaskTitle=""; activeTaskPaused=false; progressRetryCount=0;
                 getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove("active_task_id").remove("active_task_path").remove("active_task_hash").remove("active_task_phone_ip").remove("active_task_title").remove("active_task_ps4_ip").remove("active_task_paused").apply();
                 stopPkgServer();
+                TransferKeepAliveService.stop(this);
                 updateTaskControlButtons();
                 renderQueue();
                 status.setText("BGFT task stopped and unregistered. The package remains at the front of the FIFO queue.");
@@ -1129,10 +1158,11 @@ public class MainActivity extends Activity {
             View row=(View)check.getParent();
             String name=e.file.getName().toLowerCase(Locale.ROOT);
             String upper=name.toUpperCase(Locale.ROOT);
+            String detected=detectedPackageKind(e.file.getName());
             boolean type=pkgFilter.equals("All") ||
-                (pkgFilter.equals("Updates") && (upper.contains("-A0") || upper.contains("UPDATE"))) ||
-                (pkgFilter.equals("DLC") && (upper.contains("-D") || upper.contains("DLC"))) ||
-                (pkgFilter.equals("Games / applications") && !(upper.contains("-A0") || upper.contains("UPDATE") || upper.contains("-D") || upper.contains("DLC")));
+                (pkgFilter.equals("Updates") && detected.startsWith("Update")) ||
+                (pkgFilter.equals("DLC") && detected.startsWith("DLC")) ||
+                (pkgFilter.equals("Games / applications") && detected.startsWith("Game"));
             boolean visible=type && name.contains(query);
             row.setVisibility(visible?View.VISIBLE:View.GONE);
             if(visible)shown++;
@@ -1205,6 +1235,70 @@ public class MainActivity extends Activity {
         status.setVisibility(View.VISIBLE);
         status.setText(added+" package(s) added. Existing queue duplicates were skipped.");
     }
+    private void requestNotificationPermissionIfNeeded() {
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED && !getSharedPreferences(PREFS,MODE_PRIVATE).getBoolean("notification_permission_requested",false)) {
+            getSharedPreferences(PREFS,MODE_PRIVATE).edit().putBoolean("notification_permission_requested",true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},61);
+        }
+    }
+
+    private void notifyTransferResult(String title,String message,boolean success) {
+        try {
+            NotificationManager manager=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+            if(manager==null)return;
+            if(Build.VERSION.SDK_INT>=26) manager.createNotificationChannel(new NotificationChannel("orbit_results","ORBIT transfer results",NotificationManager.IMPORTANCE_DEFAULT));
+            NotificationCompat.Builder builder=new NotificationCompat.Builder(this,"orbit_results")
+                .setSmallIcon(success?android.R.drawable.stat_sys_download_done:android.R.drawable.stat_notify_error)
+                .setContentTitle(title).setContentText(message).setStyle(new NotificationCompat.BigTextStyle().bigText(message))
+                .setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_DEFAULT);
+            manager.notify((int)(System.currentTimeMillis() & 0x7fffffff),builder.build());
+        } catch(SecurityException ignored) { }
+    }
+
+    private void loadCompletedTransfers() {
+        Set<String> saved=getSharedPreferences(PREFS,MODE_PRIVATE).getStringSet("completed_transfers",new HashSet<>());
+        if(saved!=null)completedTransfers.addAll(saved);
+        completedTransfers.sort((a,b)->Long.compare(parseHistoryTime(b),parseHistoryTime(a)));
+        while(completedTransfers.size()>50)completedTransfers.remove(completedTransfers.size()-1);
+    }
+
+    private void addCompletedTransfer(String fileName,String detail) {
+        synchronized(completedTransfers) {
+            completedTransfers.add(System.currentTimeMillis()+"|"+fileName+"|"+detail);
+            completedTransfers.sort((a,b)->Long.compare(parseHistoryTime(b),parseHistoryTime(a)));
+            while(completedTransfers.size()>50)completedTransfers.remove(completedTransfers.size()-1);
+            getSharedPreferences(PREFS,MODE_PRIVATE).edit().putStringSet("completed_transfers",new HashSet<>(completedTransfers)).apply();
+        }
+        runOnUiThread(this::renderCompletedTransfers);
+    }
+
+    private void renderCompletedTransfers() {
+        if(completedHistoryList==null)return;
+        completedHistoryList.removeAllViews();
+        if(completedTransfers.isEmpty()){completedHistoryList.addView(text("No completed downloads yet."));return;}
+        java.text.SimpleDateFormat format=new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault());
+        for(String row:completedTransfers) {
+            String[] parts=row.split("\\|",3); if(parts.length<3)continue;
+            String when;try{when=format.format(new java.util.Date(Long.parseLong(parts[0])));}catch(Exception e){when="Unknown time";}
+            LinearLayout item=card(completedHistoryList);
+            TextView name=text(parts[1]);name.setTypeface(null,1);item.addView(name);
+            TextView meta=text(when+" • "+parts[2]);meta.setTextSize(11);item.addView(meta);
+        }
+    }
+
+    private String startBgftTaskWithRetry(String ps4,int taskId) {
+        String body="{\\"task_id\\":"+taskId+"}";
+        String response=null;
+        for(int attempt=0;attempt<3;attempt++) {
+            response=postJson(ps4,"/api/start_task",body);
+            if(rpiActionSucceeded(response))return response;
+            String progress=postJson(ps4,"/api/get_task_progress",body);
+            if(rpiActionSucceeded(progress))return progress;
+            if(attempt<2)try{Thread.sleep(1500L*(attempt+1));}catch(InterruptedException e){Thread.currentThread().interrupt();return response;}
+        }
+        return response;
+    }
+
     private void loadTransferHistory() {
         Set<String> saved = getSharedPreferences(PREFS,MODE_PRIVATE).getStringSet("transfer_history",new HashSet<>());
         if(saved!=null) transferHistory.addAll(saved);
@@ -1345,11 +1439,18 @@ public class MainActivity extends Activity {
         return matcher.find()?matcher.group().toUpperCase(Locale.ROOT):"";
     }
 
+    private String detectedPackageKind(String name) {
+        String u=name.toUpperCase(Locale.ROOT);
+        if(u.contains("UPDATE") || u.matches(".*-A0[0-9A-Z_-].*") || u.contains("_PATCH")) return "Update (filename-based detection)";
+        if(u.contains("DLC") || u.contains("ADDON") || u.matches(".*-D[0-9A-Z_-].*")) return "DLC (filename-based detection)";
+        if(u.contains("CUSA") || u.contains("PPSA") || u.contains("PCAS")) return "Game / application (filename-based detection)";
+        return "Unknown package type";
+    }
+
     private String packageHint(String name) {
         String u=name.toUpperCase(Locale.ROOT);Matcher m=Pattern.compile("CUSA[0-9]{5}").matcher(u);
         String id=m.find()?m.group():"Title ID not identified";
-        String kind=u.contains("-A0")?"Update filename hint":(u.contains("-D")?"DLC filename hint":"Application / other (unverified)");
-        return id+" • "+kind;
+        return id+" • "+detectedPackageKind(name)+" • verify against the package source";
     }
     private String formatSize(long b) {
         if(b<1024)return b+" B"; if(b<1048576)return String.format(Locale.ROOT,"%.1f KB",b/1024.0);
@@ -1379,7 +1480,7 @@ public class MainActivity extends Activity {
         p.setMargins(0,dp(3),0,dp(3)); t.setLayoutParams(p); return t;
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
-    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);taskProgressHandler.removeCallbacks(progressPoll);stopPkgServer();if(updateReceiver!=null)try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);taskProgressHandler.removeCallbacks(progressPoll);if(activeTaskId<0){stopPkgServer();TransferKeepAliveService.stop(this);}if(updateReceiver!=null)try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}worker.shutdownNow();super.onDestroy();}
     private static class PkgValidation {
         final boolean valid; final String message; final String contentId;
         PkgValidation(boolean ok,String msg,String id){valid=ok;message=msg;contentId=id;}

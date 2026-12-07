@@ -113,7 +113,12 @@ public class MainActivity extends Activity {
         downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         loadQueue();
         loadTransferHistory();
+        updateDownloadId=getSharedPreferences(PREFS,MODE_PRIVATE).getLong("update_download_id",-1L);
+        String savedPendingUpdate=getSharedPreferences(PREFS,MODE_PRIVATE).getString("pending_update_apk","");
+        if(!savedPendingUpdate.isEmpty()) pendingUpdateApk=new File(savedPendingUpdate);
         buildUi();
+        registerUpdateReceiver();
+        recoverUpdateDownload();
         refreshPermissionState();
         renderQueue();
         restoreActiveTransfer();
@@ -355,60 +360,110 @@ public class MainActivity extends Activity {
         return 0;
     }
 
+    private void registerUpdateReceiver() {
+        if(updateReceiver!=null)return;
+        updateReceiver=new BroadcastReceiver(){
+            @Override public void onReceive(Context context,Intent intent) {
+                if(!DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction()))return;
+                long id=intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L);
+                if(id!=updateDownloadId)return;
+                recoverUpdateDownload();
+            }
+        };
+        IntentFilter filter=new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(updateReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(updateReceiver,filter);
+    }
+
+    private void recoverUpdateDownload() {
+        long savedId=updateDownloadId;
+        if(savedId<0)return;
+        DownloadManager manager=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);
+        if(manager==null)return;
+        try(Cursor cursor=manager.query(new DownloadManager.Query().setFilterById(savedId))) {
+            if(cursor==null||!cursor.moveToFirst())return;
+            int downloadStatus=cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+            if(downloadStatus==DownloadManager.STATUS_SUCCESSFUL) {
+                File apk=new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),"ORBIT-update.apk");
+                if(apk.isFile()&&apk.length()>0) {
+                    pendingUpdateApk=apk;
+                    getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("pending_update_apk",apk.getAbsolutePath()).apply();
+                    launchDownloadedUpdate();
+                }
+            } else if(downloadStatus==DownloadManager.STATUS_FAILED) {
+                int reason=cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove("update_download_id").apply();
+                updateDownloadId=-1L;
+                android.widget.Toast.makeText(this,"Update download failed (code "+reason+"). Try again.",android.widget.Toast.LENGTH_LONG).show();
+            }
+        } catch(Exception e) {
+            android.widget.Toast.makeText(this,"Could not check update download: "+e.getMessage(),android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void downloadLatestUpdate() {
         if(latestUpdateUrl.isEmpty())return;
         try {
+            registerUpdateReceiver();
             DownloadManager manager=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);
             DownloadManager.Request request=new DownloadManager.Request(Uri.parse(latestUpdateUrl));
             request.setTitle("ORBIT PKG SENDER update");
             request.setDescription("Downloading version "+latestUpdateVersion);
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             request.setDestinationInExternalFilesDir(this,Environment.DIRECTORY_DOWNLOADS,"ORBIT-update.apk");
-            updateDownloadId=manager.enqueue(request);
-            if(updateReceiver!=null) try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}
-            updateReceiver=new BroadcastReceiver(){
-                @Override public void onReceive(Context context,Intent intent) {
-                    if(!DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction()))return;
-                    long id=intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L);
-                    if(id!=updateDownloadId)return;
-                    DownloadManager.Query query=new DownloadManager.Query().setFilterById(id);
-                    try(Cursor cursor=manager.query(query)){
-                        if(cursor!=null&&cursor.moveToFirst()&&cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))==DownloadManager.STATUS_SUCCESSFUL) {
-                            pendingUpdateApk=new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),"ORBIT-update.apk");
-                            launchDownloadedUpdate();
-                        } else {
-                            android.widget.Toast.makeText(MainActivity.this,"Update download failed. Try again.",android.widget.Toast.LENGTH_LONG).show();
-                        }
-                    }
-                    try{unregisterReceiver(this);}catch(Exception ignored){} updateReceiver=null;
-                }
-            };
-            IntentFilter filter=new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-            if(Build.VERSION.SDK_INT>=33)registerReceiver(updateReceiver,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(updateReceiver,filter);
-            android.widget.Toast.makeText(this,"Downloading ORBIT update…",android.widget.Toast.LENGTH_LONG).show();
+            long newId=manager.enqueue(request);
+            updateDownloadId=newId;
+            getSharedPreferences(PREFS,MODE_PRIVATE).edit()
+                .putLong("update_download_id",newId)
+                .remove("pending_update_apk")
+                .apply();
+            pendingUpdateApk=null;
+            android.widget.Toast.makeText(this,"Downloading ORBIT update… The installer will open when it finishes.",android.widget.Toast.LENGTH_LONG).show();
         } catch(Exception e) {
             android.widget.Toast.makeText(this,"Could not start update download: "+e.getMessage(),android.widget.Toast.LENGTH_LONG).show();
         }
     }
 
     private void launchDownloadedUpdate() {
-        if(pendingUpdateApk==null||!pendingUpdateApk.isFile())return;
+        if(pendingUpdateApk==null||!pendingUpdateApk.isFile()||pendingUpdateApk.length()==0)return;
         if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()) {
             waitingForInstallPermission=true;
             Intent settingsIntent=new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName()));
-            startActivity(settingsIntent);
-            android.widget.Toast.makeText(this,"Allow ORBIT to install updates. The installer will open automatically when you return.",android.widget.Toast.LENGTH_LONG).show();
+            startActivityForResult(settingsIntent,REQUEST_INSTALL_PERMISSION);
+            android.widget.Toast.makeText(this,"Allow ORBIT to install updates. The installer will open when you return.",android.widget.Toast.LENGTH_LONG).show();
             return;
         }
         waitingForInstallPermission=false;
         try {
             Uri apkUri=FileProvider.getUriForFile(this,getPackageName()+".fileprovider",pendingUpdateApk);
             Intent install=new Intent(Intent.ACTION_INSTALL_PACKAGE);
-            install.setData(apkUri); install.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(install);
-            pendingUpdateApk=null;
+            install.setDataAndType(apkUri,"application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            install.putExtra(Intent.EXTRA_RETURN_RESULT,true);
+            startActivityForResult(install,REQUEST_INSTALL_RESULT);
         } catch(Exception e) {
             android.widget.Toast.makeText(this,"Could not open Android installer: "+e.getMessage(),android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static final int REQUEST_INSTALL_PERMISSION=53;
+    private static final int REQUEST_INSTALL_RESULT=54;
+
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==REQUEST_INSTALL_PERMISSION) {
+            if(Build.VERSION.SDK_INT<26||getPackageManager().canRequestPackageInstalls()) {
+                waitingForInstallPermission=false;
+                launchDownloadedUpdate();
+            } else {
+                android.widget.Toast.makeText(this,"Install permission was not granted. You can retry from App updates.",android.widget.Toast.LENGTH_LONG).show();
+            }
+        } else if(requestCode==REQUEST_INSTALL_RESULT) {
+            getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove("pending_update_apk").remove("update_download_id").apply();
+            pendingUpdateApk=null;
+            updateDownloadId=-1L;
+            if(resultCode==RESULT_OK) android.widget.Toast.makeText(this,"ORBIT update installed.",android.widget.Toast.LENGTH_LONG).show();
+            else android.widget.Toast.makeText(this,"Installation was cancelled or did not complete. Check the Android installer message.",android.widget.Toast.LENGTH_LONG).show();
         }
     }
 
@@ -457,7 +512,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE},REQUEST_STORAGE);
         } else refreshPermissionState();
     }
-    @Override protected void onResume() { super.onResume(); if (accessButton != null) refreshPermissionState(); if(hasScannedLibrary && hasStorageAccess() && scanButton!=null && scanButton.isEnabled()) scanDownloads(); if(pendingUpdateApk!=null && Build.VERSION.SDK_INT>=26 && getPackageManager().canRequestPackageInstalls()) launchDownloadedUpdate(); }
+    @Override protected void onResume() { super.onResume(); if (accessButton != null) refreshPermissionState(); if(hasScannedLibrary && hasStorageAccess() && scanButton!=null && scanButton.isEnabled()) scanDownloads(); if(pendingUpdateApk!=null && pendingUpdateApk.isFile() && !waitingForInstallPermission && (Build.VERSION.SDK_INT<26 || getPackageManager().canRequestPackageInstalls())) launchDownloadedUpdate(); else recoverUpdateDownload(); }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g) {
         super.onRequestPermissionsResult(r,p,g); if (r == REQUEST_STORAGE) refreshPermissionState();
     }

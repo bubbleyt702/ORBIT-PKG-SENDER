@@ -260,6 +260,12 @@ public class MainActivity extends Activity {
         String phoneIp=prefs.getString("active_task_phone_ip","");
         String taskTitle=prefs.getString("active_task_title","");
         if(taskId<0 || path.isEmpty() || hash.isEmpty()) return;
+        activeTaskId=taskId;
+        activeTaskHash=hash;
+        activeTaskPhoneIp=phoneIp;
+        activeTaskTitle=taskTitle;
+        startTransferButton.setEnabled(false);
+        queueStatus.setText("Existing BGFT task " + taskId + " must be reconciled before another package can be submitted.");
         File file=new File(path);
         worker.execute(() -> {
             try {

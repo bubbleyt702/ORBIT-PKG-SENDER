@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
+import org.json.JSONObject;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -68,6 +69,13 @@ public class MainActivity extends Activity {
     private LinearLayout historyList;
     private final ArrayList<String> transferHistory = new ArrayList<>();
     private final Handler reconnectHandler = new Handler(Looper.getMainLooper());
+    private final Handler taskProgressHandler = new Handler(Looper.getMainLooper());
+    private int activeTaskId = -1;
+    private String activeTaskHash = "";
+    private String activeTaskPhoneIp = "";
+    private boolean progressPollRunning = false;
+    private long previousTransferred = -1L;
+    private long previousProgressAt = 0L;
     private boolean reconnectSearchRunning = false;
     private final Runnable reconnectCheck = new Runnable() { @Override public void run() { if (!serverRunning && !reconnectSearchRunning && ps4ConnectionStatus != null && ps4ConnectionStatus.getText().toString().toLowerCase(Locale.ROOT).contains("not found")) autoFindPs4(); reconnectHandler.postDelayed(this, 20000); } };
     private File downloadsDir;
@@ -85,6 +93,7 @@ public class MainActivity extends Activity {
         buildUi();
         refreshPermissionState();
         renderQueue();
+        restoreActiveTransfer();
         autoFindPs4();
         reconnectHandler.postDelayed(reconnectCheck, 20000);
     }
@@ -205,13 +214,25 @@ public class MainActivity extends Activity {
                 String startResponse = postJson(ps4, "/api/start_task", "{\"task_id\":" + taskId + "}");
                 if (startResponse == null || !Pattern.compile("\"status\"\\s*:\\s*\"success\"", Pattern.CASE_INSENSITIVE).matcher(startResponse).find())
                     throw new Exception("RPI registered task " + taskId + " but did not confirm start: " + startResponse);
+                activeTaskId = taskId;
+                activeTaskHash = entry.sha256;
+                activeTaskPhoneIp = phoneIp;
+                getSharedPreferences(PREFS,MODE_PRIVATE).edit()
+                    .putInt("active_task_id",taskId)
+                    .putString("active_task_path",entry.file.getAbsolutePath())
+                    .putString("active_task_hash",entry.sha256)
+                    .putString("active_task_phone_ip",phoneIp)
+                    .putString("active_task_ps4_ip",ps4)
+                    .apply();
                 addTransferHistory(entry.file.getName(), "Started • BGFT task " + taskId);
                 runOnUiThread(() -> {
                     startTransferButton.setEnabled(false);
                     stopServerButton.setEnabled(true);
                     ps4ConnectionStatus.setText("RPI accepted the package. BGFT task ID: " + taskId);
                     status.setText("Transfer started: " + entry.file.getName() + "\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\nKeep ORBIT open until the PS4 finishes downloading. Check PS4 Notifications for BGFT progress.");
-                    queueStatus.setText("BGFT task " + taskId + " started • " + queue.size() + " package(s) remain in phone queue");
+                    queueStatus.setText("BGFT task " + taskId + " started • monitoring PS4 download progress");
+                    taskProgressHandler.removeCallbacks(progressPoll);
+                    taskProgressHandler.post(progressPoll);
                 });
             } catch (Exception e) {
                 String detail = e.getClass().getSimpleName() + ": " + (e.getMessage() == null ? "No additional error details" : e.getMessage());
@@ -222,6 +243,134 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private final Runnable progressPoll = new Runnable() {
+        @Override public void run() { pollActiveTask(); }
+    };
+
+    private void restoreActiveTransfer() {
+        SharedPreferences prefs=getSharedPreferences(PREFS,MODE_PRIVATE);
+        int taskId=prefs.getInt("active_task_id",-1);
+        String path=prefs.getString("active_task_path","");
+        String hash=prefs.getString("active_task_hash","");
+        String phoneIp=prefs.getString("active_task_phone_ip","");
+        if(taskId<0 || path.isEmpty() || hash.isEmpty()) return;
+        File file=new File(path);
+        worker.execute(() -> {
+            try {
+                if(!file.isFile() || !sha256(file).equals(hash)) throw new Exception("The active PKG is missing or has changed. ORBIT will not submit a duplicate task.");
+                String currentIp=getLocalIpv4();
+                if(currentIp==null || !currentIp.equals(phoneIp)) throw new Exception("Phone IP changed since this BGFT task was created. The existing task is preserved; ORBIT will not register it again because that could create a duplicate.");
+                servingFile=file;
+                startPkgServer();
+                activeTaskId=taskId; activeTaskHash=hash; activeTaskPhoneIp=phoneIp;
+                runOnUiThread(() -> {
+                    stopServerButton.setEnabled(true);
+                    status.setText("Recovered existing BGFT task " + taskId + ". Reconnecting to its progress; no new task will be submitted.");
+                    queueStatus.setText("Recovering existing BGFT task " + taskId + "…");
+                    taskProgressHandler.removeCallbacks(progressPoll);
+                    taskProgressHandler.post(progressPoll);
+                });
+            } catch(Exception e) {
+                runOnUiThread(() -> status.setText("Recovery needs attention: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void pollActiveTask() {
+        if(activeTaskId<0 || progressPollRunning) return;
+        progressPollRunning=true;
+        final int taskId=activeTaskId;
+        final String ps4=ps4AddressInput.getText().toString().trim();
+        worker.execute(() -> {
+            String response=postJson(ps4,"/api/get_task_progress","{\"task_id\":"+taskId+"}");
+            runOnUiThread(() -> {
+                progressPollRunning=false;
+                if(activeTaskId!=taskId) return;
+                if(response==null) {
+                    status.setText("BGFT task " + taskId + " is still saved. PS4/RPI is temporarily unreachable; ORBIT will retry checking the SAME task. It will not submit another package.");
+                    taskProgressHandler.postDelayed(progressPoll,5000);
+                    return;
+                }
+                try {
+                    JSONObject data=new JSONObject(response);
+                    if(!"success".equalsIgnoreCase(data.optString("status"))) throw new Exception("RPI progress response: " + response);
+                    int error=data.optInt("error",0);
+                    if(error!=0) {
+                        status.setText("BGFT task " + taskId + " reported error 0x" + Integer.toHexString(error).toUpperCase(Locale.ROOT) + ". Task is preserved for inspection; no duplicate retry was submitted.");
+                        addTransferHistory(activeTaskFileName(),"Needs attention • BGFT error 0x"+Integer.toHexString(error).toUpperCase(Locale.ROOT));
+                        return;
+                    }
+                    long total=parseProgressNumber(data.opt("length_total"));
+                    long transferred=parseProgressNumber(data.opt("transferred_total"));
+                    int remaining=data.optInt("rest_sec_total",-1);
+                    long now=System.currentTimeMillis();
+                    String speedText="Speed calculating…";
+                    if(previousTransferred>=0 && previousProgressAt>0 && now>previousProgressAt) {
+                        double bytesPerSecond=(transferred-previousTransferred)/((now-previousProgressAt)/1000.0);
+                        if(bytesPerSecond>=0) speedText=formatRate(bytesPerSecond);
+                    }
+                    previousTransferred=transferred; previousProgressAt=now;
+                    if(total>0) {
+                        int percent=(int)Math.max(0,Math.min(100,(transferred*100.0)/total));
+                        String eta=remaining>=0?formatDuration(remaining):"Calculating…";
+                        status.setText("BGFT task " + taskId + " • " + percent + "% downloaded\n" + formatSize(transferred) + " / " + formatSize(total) + "\n" + speedText + " • ETA " + eta);
+                        queueStatus.setText("PS4 download in progress • task " + taskId);
+                        if(transferred>=total) {
+                            completeActiveDownload(taskId);
+                            return;
+                        }
+                    } else {
+                        status.setText("BGFT task " + taskId + " is active. RPI has not reported a valid total size yet; progress is not estimated.");
+                    }
+                    taskProgressHandler.postDelayed(progressPoll,3000);
+                } catch(Exception e) {
+                    status.setText("Could not interpret BGFT progress. Existing task " + taskId + " is preserved. Detail: " + e.getMessage());
+                    taskProgressHandler.postDelayed(progressPoll,5000);
+                }
+            });
+        });
+    }
+
+    private long parseProgressNumber(Object value) {
+        if(value==null || value==JSONObject.NULL) return -1L;
+        String raw=String.valueOf(value).trim();
+        try { if(raw.startsWith("0x") || raw.startsWith("0X")) return Long.parseUnsignedLong(raw.substring(2),16); return Long.parseLong(raw); }
+        catch(Exception e) { return -1L; }
+    }
+
+    private String formatRate(double bytesPerSecond) {
+        if(bytesPerSecond<1024) return String.format(Locale.ROOT,"%.0f B/s",bytesPerSecond);
+        if(bytesPerSecond<1048576) return String.format(Locale.ROOT,"%.1f KB/s",bytesPerSecond/1024.0);
+        return String.format(Locale.ROOT,"%.2f MB/s",bytesPerSecond/1048576.0);
+    }
+
+    private String formatDuration(long seconds) {
+        if(seconds<0) return "Unknown";
+        long h=seconds/3600, m=(seconds%3600)/60, sec=seconds%60;
+        return h>0?h+"h "+m+"m":(m>0?m+"m "+sec+"s":sec+"s");
+    }
+
+    private String activeTaskFileName() {
+        String path=getSharedPreferences(PREFS,MODE_PRIVATE).getString("active_task_path","");
+        return path.isEmpty()?"Active PKG":new File(path).getName();
+    }
+
+    private void completeActiveDownload(int taskId) {
+        String fileName=activeTaskFileName();
+        for(int i=0;i<queue.size();i++) if(queue.get(i).sha256.equals(activeTaskHash)) { queue.remove(i); break; }
+        saveQueue();
+        addTransferHistory(fileName,"Download completed • BGFT task "+taskId);
+        activeTaskId=-1; activeTaskHash=""; activeTaskPhoneIp=""; previousTransferred=-1L; previousProgressAt=0L;
+        getSharedPreferences(PREFS,MODE_PRIVATE).edit()
+            .remove("active_task_id").remove("active_task_path").remove("active_task_hash")
+            .remove("active_task_phone_ip").remove("active_task_ps4_ip").apply();
+        taskProgressHandler.removeCallbacks(progressPoll);
+        stopPkgServer();
+        renderQueue();
+        status.setText("PS4 BGFT download completed for " + fileName + ". The next package remains queued and was not started automatically.");
+        queueStatus.setText(queue.size()+" package(s) waiting in FIFO order.");
     }
 
     private String postJson(String address, String path, String body) {
@@ -526,7 +675,9 @@ public class MainActivity extends Activity {
         c.setEnabled(e.validation.valid);
         if(!e.validation.valid) c.setText(e.file.getName()+" (not queueable)");
         card.addView(c); packageChecks.add(c);
-        TextView detail=text(formatSize(e.file.length())+" • "+packageHint(e.file.getName()));
+        String titleId=extractTitleId(e.validation.contentId);
+        String metadata=titleId.isEmpty()?"Title ID unavailable from header":"Title ID: "+titleId;
+        TextView detail=text(formatSize(e.file.length())+" • "+metadata+" • "+packageHint(e.file.getName()));
         detail.setTextSize(12); card.addView(detail);
         TextView validation=text((e.validation.valid?"VALID PS4 PKG STRUCTURE":"INVALID / INCOMPLETE PKG")+" • "+e.validation.message);
         validation.setTextSize(12);
@@ -675,6 +826,12 @@ public class MainActivity extends Activity {
         return offset >= 0 && size >= 0 && offset <= fileLength && size <= fileLength-offset;
     }
 
+    private String extractTitleId(String contentId) {
+        if(contentId==null || contentId.isEmpty()) return "";
+        Matcher matcher=Pattern.compile("CUSA[0-9]{5}",Pattern.CASE_INSENSITIVE).matcher(contentId);
+        return matcher.find()?matcher.group().toUpperCase(Locale.ROOT):"";
+    }
+
     private String packageHint(String name) {
         String u=name.toUpperCase(Locale.ROOT);Matcher m=Pattern.compile("CUSA[0-9]{5}").matcher(u);
         String id=m.find()?m.group():"Title ID not identified";
@@ -695,7 +852,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(4),0,dp(4));t.setLayoutParams(p);return t;
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
-    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);stopPkgServer();worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);taskProgressHandler.removeCallbacks(progressPoll);stopPkgServer();worker.shutdownNow();super.onDestroy();}
     private static class PkgValidation {
         final boolean valid; final String message; final String contentId;
         PkgValidation(boolean ok,String msg,String id){valid=ok;message=msg;contentId=id;}

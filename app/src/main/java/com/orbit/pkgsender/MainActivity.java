@@ -29,6 +29,18 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.Inet4Address;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.OutputStream;
+import java.io.ByteArrayOutputStream;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.util.Enumeration;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -52,6 +64,11 @@ public class MainActivity extends Activity {
     private EditText ps4AddressInput;
     private TextView ps4ConnectionStatus;
     private File downloadsDir;
+    private Button startTransferButton, stopServerButton;
+    private volatile ServerSocket pkgServer;
+    private volatile File servingFile;
+    private volatile boolean serverRunning = false;
+    private static final int PKG_SERVER_PORT = 8787;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -98,10 +115,18 @@ public class MainActivity extends Activity {
         packageList = new LinearLayout(this); packageList.setOrientation(LinearLayout.VERTICAL); root.addView(packageList);
         addQueueButton = button("Add selected packages to queue");
         addQueueButton.setEnabled(false); addQueueButton.setOnClickListener(v -> addSelectedToQueue()); root.addView(addQueueButton);
+        startTransferButton = button("Start transfer to PS4");
+        startTransferButton.setEnabled(false);
+        startTransferButton.setOnClickListener(v -> startTransfer());
+        root.addView(startTransferButton);
+        stopServerButton = button("Stop PKG file server");
+        stopServerButton.setEnabled(false);
+        stopServerButton.setOnClickListener(v -> stopPkgServer());
+        root.addView(stopServerButton);
         TextView qTitle = text("Transfer queue"); qTitle.setTextSize(18); qTitle.setTypeface(null,1); root.addView(qTitle);
         queueStatus = text("0 packages queued"); root.addView(queueStatus);
         queueList = new LinearLayout(this); queueList.setOrientation(LinearLayout.VERTICAL); root.addView(queueList);
-        TextView note = text("Queue items are saved on this phone. Transfer processing will be enabled when the PS4 sender is implemented.");
+        TextView note = text("RPI sends the package to PS4 BGFT. Keep ORBIT open and connected to the same Wi-Fi until the PS4 finishes downloading.");
         note.setTextSize(12); note.setTextColor(Color.GRAY); root.addView(note);
         setContentView(scroll);
     }
@@ -133,6 +158,189 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(r,p,g); if (r == REQUEST_STORAGE) refreshPermissionState();
     }
 
+
+    private void startTransfer() {
+        if (queue.isEmpty()) { status.setText("Queue is empty."); return; }
+        String ps4 = ps4AddressInput.getText().toString().trim();
+        if (!isValidIpv4(ps4)) { ps4ConnectionStatus.setText("Enter a valid PS4 IPv4 address."); return; }
+        PkgEntry entry = queue.get(0);
+        if (!entry.file.isFile()) { status.setText("The queued PKG file no longer exists."); return; }
+        startTransferButton.setEnabled(false);
+        status.setText("Verifying package and starting the phone file server…");
+        worker.execute(() -> {
+            try {
+                PkgValidation current = validatePkg(entry.file);
+                String hash = sha256(entry.file);
+                if (!current.valid || !hash.equals(entry.sha256)) throw new Exception("PKG changed after it was queued. Scan and queue it again.");
+                String phoneIp = getLocalIpv4();
+                if (phoneIp == null) throw new Exception("Could not find your phone's Wi-Fi IPv4 address. Connect to the same Wi-Fi as the PS4.");
+                servingFile = entry.file;
+                startPkgServer();
+                String packageUrl = "http://" + phoneIp + ":" + PKG_SERVER_PORT + "/" +
+                        URLEncoder.encode(entry.file.getName(), "UTF-8").replace("+", "%20");
+                String installBody = "{\"type\":\"direct\",\"packages\":[\"" + packageUrl + "\"]}";
+                String installResponse = postJson(ps4, "/api/install", installBody);
+                if (installResponse == null) throw new Exception("RPI did not respond on port 12800. Confirm RPI is running on the PS4.");
+                Matcher taskMatcher = Pattern.compile("\"task_id\"\\s*:\\s*(-?\\d+)").matcher(installResponse);
+                if (!installResponse.toLowerCase(Locale.ROOT).contains("\"status\": \"success\"") && !installResponse.toLowerCase(Locale.ROOT).contains("\"status\":\"success\""))
+                    throw new Exception("RPI rejected the package: " + installResponse);
+                if (!taskMatcher.find()) throw new Exception("RPI response did not include a task ID: " + installResponse);
+                int taskId = Integer.parseInt(taskMatcher.group(1));
+                if (taskId < 0) throw new Exception("PS4 reported that this package is already installed or has no new BGFT task.");
+                String startResponse = postJson(ps4, "/api/start_task", "{\"task_id\":" + taskId + "}");
+                if (startResponse == null || !startResponse.toLowerCase(Locale.ROOT).contains("success"))
+                    throw new Exception("RPI registered task " + taskId + " but did not confirm start: " + startResponse);
+                runOnUiThread(() -> {
+                    startTransferButton.setEnabled(false);
+                    stopServerButton.setEnabled(true);
+                    ps4ConnectionStatus.setText("RPI accepted the package. BGFT task ID: " + taskId);
+                    status.setText("Transfer started: " + entry.file.getName() + "\\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\\nKeep ORBIT open until the PS4 finishes downloading. Check PS4 Notifications for BGFT progress.");
+                    queueStatus.setText("BGFT task " + taskId + " started • " + queue.size() + " package(s) remain in phone queue");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    startTransferButton.setEnabled(!queue.isEmpty());
+                    status.setText("Transfer not started: " + e.getMessage());
+                });
+            }
+        });
+    }
+
+    private String postJson(String address, String path, String body) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL("http://" + address + ":12800" + path).openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(15000);
+            connection.setDoOutput(true);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            byte[] data = body.getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(data.length);
+            try (OutputStream out = connection.getOutputStream()) { out.write(data); }
+            int code = connection.getResponseCode();
+            InputStream in = code >= 200 && code < 400 ? connection.getInputStream() : connection.getErrorStream();
+            if (in == null) return "HTTP " + code;
+            try (InputStream stream = in; ByteArrayOutputStream result = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096]; int n;
+                while ((n = stream.read(buffer)) != -1) result.write(buffer, 0, n);
+                return new String(result.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } catch (Exception e) { return null; }
+        finally { if (connection != null) connection.disconnect(); }
+    }
+
+    private String getLocalIpv4() throws Exception {
+        Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+        String fallback = null;
+        while (interfaces.hasMoreElements()) {
+            NetworkInterface ni = interfaces.nextElement();
+            if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()) continue;
+            Enumeration<InetAddress> addresses = ni.getInetAddresses();
+            while (addresses.hasMoreElements()) {
+                InetAddress address = addresses.nextElement();
+                if (!(address instanceof Inet4Address) || address.isLoopback() || !address.isSiteLocalAddress()) continue;
+                String ip = address.getHostAddress();
+                if (ni.getName().toLowerCase(Locale.ROOT).contains("wlan") || ni.getName().toLowerCase(Locale.ROOT).contains("wifi")) return ip;
+                if (fallback == null) fallback = ip;
+            }
+        }
+        return fallback;
+    }
+
+    private synchronized void startPkgServer() throws Exception {
+        if (serverRunning && pkgServer != null && !pkgServer.isClosed()) return;
+        ServerSocket server = new ServerSocket(PKG_SERVER_PORT, 8, InetAddress.getByName("0.0.0.0"));
+        pkgServer = server;
+        serverRunning = true;
+        Thread thread = new Thread(() -> {
+            while (serverRunning && !server.isClosed()) {
+                try {
+                    Socket client = server.accept();
+                    Thread handler = new Thread(() -> servePkgRequest(client), "ORBIT-PKG-HTTP");
+                    handler.start();
+                } catch (Exception e) { if (serverRunning) e.printStackTrace(); }
+            }
+        }, "ORBIT-PKG-Server");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void servePkgRequest(Socket client) {
+        try (Socket socket = client;
+             BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
+             BufferedOutputStream out = new BufferedOutputStream(socket.getOutputStream())) {
+            socket.setSoTimeout(15000);
+            ByteArrayOutputStream headerBytes = new ByteArrayOutputStream();
+            int state = 0, value;
+            while ((value = in.read()) != -1 && headerBytes.size() < 16384) {
+                headerBytes.write(value);
+                if ((state == 0 && value == 13) || (state == 2 && value == 13)) state++;
+                else if ((state == 1 && value == 10) || (state == 3 && value == 10)) state++;
+                else state = value == 13 ? 1 : 0;
+                if (state == 4) break;
+            }
+            String headers = new String(headerBytes.toByteArray(), StandardCharsets.ISO_8859_1);
+            String[] lines = headers.split("\\r\\n");
+            if (lines.length == 0) return;
+            String[] request = lines[0].split(" ");
+            if (request.length < 2) { writeHttpError(out, 400, "Bad Request"); return; }
+            boolean head = request[0].equalsIgnoreCase("HEAD");
+            if (!head && !request[0].equalsIgnoreCase("GET")) { writeHttpError(out, 405, "Method Not Allowed"); return; }
+            String requested = URLDecoder.decode(request[1].split("\\?")[0].replaceFirst("^/", ""), "UTF-8");
+            File file = servingFile;
+            if (file == null || !file.isFile() || !requested.equals(file.getName())) { writeHttpError(out, 404, "Not Found"); return; }
+            long length = file.length(), start = 0, end = length - 1;
+            for (String line : lines) if (line.toLowerCase(Locale.ROOT).startsWith("range:")) {
+                Matcher m = Pattern.compile("bytes=(\\d+)-(\\d*)").matcher(line.substring(line.indexOf(':') + 1).trim());
+                if (m.find()) {
+                    start = Long.parseLong(m.group(1));
+                    if (!m.group(2).isEmpty()) end = Math.min(end, Long.parseLong(m.group(2)));
+                }
+            }
+            if (start < 0 || start >= length || end < start) { writeHttpError(out, 416, "Range Not Satisfiable"); return; }
+            boolean partial = start > 0 || end < length - 1;
+            String response = (partial ? "HTTP/1.1 206 Partial Content\\r\\n" : "HTTP/1.1 200 OK\\r\\n") +
+                    "Content-Type: application/octet-stream\\r\\n" +
+                    "Accept-Ranges: bytes\\r\\n" +
+                    "Content-Length: " + (end - start + 1) + "\\r\\n" +
+                    (partial ? "Content-Range: bytes " + start + "-" + end + "/" + length + "\\r\\n" : "") +
+                    "Connection: close\\r\\n\\r\\n";
+            out.write(response.getBytes(StandardCharsets.ISO_8859_1));
+            if (!head) {
+                try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+                    raf.seek(start);
+                    byte[] buffer = new byte[262144];
+                    long remaining = end - start + 1;
+                    while (remaining > 0) {
+                        int n = raf.read(buffer, 0, (int)Math.min(buffer.length, remaining));
+                        if (n < 0) break;
+                        out.write(buffer, 0, n);
+                        remaining -= n;
+                    }
+                }
+            }
+            out.flush();
+        } catch (Exception ignored) { }
+    }
+
+    private void writeHttpError(OutputStream out, int code, String reason) throws Exception {
+        byte[] body = reason.getBytes(StandardCharsets.UTF_8);
+        out.write(("HTTP/1.1 " + code + " " + reason + "\\r\\nContent-Length: " + body.length +
+                "\\r\\nConnection: close\\r\\n\\r\\n").getBytes(StandardCharsets.ISO_8859_1));
+        out.write(body); out.flush();
+    }
+
+    private synchronized void stopPkgServer() {
+        serverRunning = false;
+        try { if (pkgServer != null) pkgServer.close(); } catch (Exception ignored) { }
+        pkgServer = null;
+        servingFile = null;
+        if (stopServerButton != null) stopServerButton.setEnabled(false);
+        if (startTransferButton != null) startTransferButton.setEnabled(!queue.isEmpty());
+        if (status != null) status.setText("Phone PKG server stopped.");
+    }
 
     private void testPs4Receiver() {
         String address = ps4AddressInput.getText().toString().trim();
@@ -300,6 +508,7 @@ public class MainActivity extends Activity {
         if(queueList==null)return;
         queueList.removeAllViews();
         queueStatus.setText(queue.size()+(queue.size()==1?" package queued":" packages queued"));
+        if(startTransferButton!=null) startTransferButton.setEnabled(!queue.isEmpty());
         if(queue.isEmpty()){queueList.addView(text("Your queue is empty."));return;}
         for(int i=0;i<queue.size();i++) {
             PkgEntry e=queue.get(i); final PkgEntry target=e;
@@ -408,7 +617,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(4),0,dp(4));t.setLayoutParams(p);return t;
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
-    @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){stopPkgServer();worker.shutdownNow();super.onDestroy();}
     private static class PkgValidation {
         final boolean valid; final String message; final String contentId;
         PkgValidation(boolean ok,String msg,String id){valid=ok;message=msg;contentId=id;}

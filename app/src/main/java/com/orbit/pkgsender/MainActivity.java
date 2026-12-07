@@ -60,7 +60,7 @@ public class MainActivity extends Activity {
     private final ArrayList<PkgEntry> queue = new ArrayList<>();
     private LinearLayout root, packageList, queueList;
     private TextView status, queueStatus;
-    private Button accessButton, scanButton, addQueueButton, testPs4Button;
+    private Button accessButton, scanButton, addQueueButton, testPs4Button, autoConnectButton;
     private EditText ps4AddressInput;
     private TextView ps4ConnectionStatus;
     private File downloadsDir;
@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
         buildUi();
         refreshPermissionState();
         renderQueue();
+        autoFindPs4();
     }
 
     private void buildUi() {
@@ -99,7 +100,9 @@ public class MainActivity extends Activity {
         ps4AddressInput.setRawInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         ps4AddressInput.setText(getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip",""));
         root.addView(ps4AddressInput);
-        testPs4Button = button("Check PS4 services");
+        autoConnectButton = button("Find PS4 automatically");
+        autoConnectButton.setOnClickListener(v -> autoFindPs4()); root.addView(autoConnectButton);
+        testPs4Button = button("Check PS4 services manually");
         testPs4Button.setOnClickListener(v -> testPs4Receiver()); root.addView(testPs4Button);
         ps4ConnectionStatus = text("Not checked. Phone and PS4 should be on the same network.");
         root.addView(ps4ConnectionStatus);
@@ -340,6 +343,33 @@ public class MainActivity extends Activity {
         if (stopServerButton != null) stopServerButton.setEnabled(false);
         if (startTransferButton != null) startTransferButton.setEnabled(!queue.isEmpty());
         if (status != null) status.setText("Phone PKG server stopped.");
+    }
+
+    private void autoFindPs4() {
+        if (autoConnectButton != null) autoConnectButton.setEnabled(false);
+        if (ps4ConnectionStatus != null) ps4ConnectionStatus.setText("Searching for your PS4 at 192.168.0.110 (Ethernet) and 192.168.0.109 (Wi-Fi)…");
+        worker.execute(() -> {
+            String[] candidates = {"192.168.0.110", "192.168.0.109"};
+            String found = null;
+            for (String candidate : candidates) {
+                if ("ready (API response verified)".equals(checkRpiApi(candidate))) {
+                    found = candidate;
+                    break;
+                }
+            }
+            final String address = found;
+            runOnUiThread(() -> {
+                if (autoConnectButton != null) autoConnectButton.setEnabled(true);
+                if (address == null) {
+                    ps4ConnectionStatus.setText("PS4 not found at either saved address. Confirm the PS4 is on and RPI is running, then retry or enter its current IP manually.");
+                    return;
+                }
+                ps4AddressInput.setText(address);
+                getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("ps4_ip",address).apply();
+                ps4ConnectionStatus.setText("PS4 found at " + address + ". Checking services…");
+                testPs4Receiver();
+            });
+        });
     }
 
     private void testPs4Receiver() {

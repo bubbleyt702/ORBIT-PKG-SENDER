@@ -29,6 +29,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.Editable;
 import android.text.method.DigitsKeyListener;
 import android.graphics.Color;
 import java.io.File;
@@ -70,6 +72,8 @@ public class MainActivity extends Activity {
     private final ArrayList<CheckBox> packageChecks = new ArrayList<>();
     private final ArrayList<PkgEntry> queue = new ArrayList<>();
     private LinearLayout root, packageList, queueList;
+    private EditText pkgSearchInput;
+    private String pkgFilter="All", pkgSort="Name A–Z";
     private TextView status, queueStatus;
     private Button accessButton, scanButton, addQueueButton, testPs4Button, autoConnectButton, settingsButton;
     private boolean darkMode;
@@ -181,6 +185,29 @@ public class MainActivity extends Activity {
         folder.setTextSize(11); folder.setTextColor(themeColor(Color.rgb(125,137,158),Color.rgb(151,164,186))); libraryCard.addView(folder);
         scanButton=button("Scan Downloads");
         scanButton.setOnClickListener(v->scanDownloads()); libraryCard.addView(scanButton);
+        pkgSearchInput=new EditText(this);
+        pkgSearchInput.setSingleLine(true);
+        pkgSearchInput.setTextSize(14);
+        pkgSearchInput.setHint("Search packages…");
+        pkgSearchInput.setPadding(dp(13),dp(10),dp(13),dp(10));
+        pkgSearchInput.setBackground(rounded(themeColor(Color.rgb(247,249,253),Color.rgb(25,34,51)),dp(12),themeColor(Color.rgb(220,226,237),Color.rgb(52,65,88)),dp(1)));
+        libraryCard.addView(pkgSearchInput);
+        pkgSearchInput.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){applyPackageFilters();}
+            public void afterTextChanged(Editable e){}
+        });
+        LinearLayout libraryTools=new LinearLayout(this);
+        libraryTools.setOrientation(LinearLayout.HORIZONTAL);
+        Button filterButton=button("Filter: All");
+        Button sortButton=button("Sort: Name A–Z");
+        filterButton.setOnClickListener(v->new AlertDialog.Builder(this,darkMode?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert)
+            .setTitle("Filter packages").setItems(new String[]{"All","Games / applications","Updates","DLC"},(d,w)->{pkgFilter=new String[]{"All","Games / applications","Updates","DLC"}[w];filterButton.setText("Filter: "+pkgFilter);applyPackageFilters();}).show());
+        sortButton.setOnClickListener(v->new AlertDialog.Builder(this,darkMode?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert)
+            .setTitle("Sort packages").setItems(new String[]{"Name A–Z","Name Z–A","Size: largest first","Size: smallest first","Date: newest first","Date: oldest first"},(d,w)->{pkgSort=new String[]{"Name A–Z","Name Z–A","Size: largest first","Size: smallest first","Date: newest first","Date: oldest first"}[w];sortPackages();sortButton.setText("Sort: "+pkgSort);}).show());
+        libraryTools.addView(filterButton,new LinearLayout.LayoutParams(0,-2,1f));
+        libraryTools.addView(sortButton,new LinearLayout.LayoutParams(0,-2,1f));
+        libraryCard.addView(libraryTools);
         status=text("Grant file access once, then scan Downloads.");
         infoStyle(status); libraryCard.addView(status);
         sectionTitle(libraryCard,"Discovered packages",null);
@@ -884,7 +911,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 found.sort((a,b) -> a.file.getName().compareToIgnoreCase(b.file.getName()));
                 packages.addAll(found);
-                for (PkgEntry e : packages) addPackageRow(e);
+                renderPackageRows();
                 scanButton.setEnabled(true);
                 boolean hasValid = false;
                 int validCount = 0, invalidCount = 0;
@@ -895,6 +922,43 @@ public class MainActivity extends Activity {
                 if (found.isEmpty()) packageList.addView(text("No .pkg files found."));
             });
         });
+    }
+    private void renderPackageRows() {
+        packageList.removeAllViews(); packageChecks.clear();
+        for(PkgEntry e:packages) addPackageRow(e);
+        applyPackageFilters();
+    }
+    private void sortPackages() {
+        java.util.Comparator<PkgEntry> comparator;
+        switch(pkgSort) {
+            case "Name Z–A": comparator=(a,b)->b.file.getName().compareToIgnoreCase(a.file.getName()); break;
+            case "Size: largest first": comparator=(a,b)->Long.compare(b.file.length(),a.file.length()); break;
+            case "Size: smallest first": comparator=(a,b)->Long.compare(a.file.length(),b.file.length()); break;
+            case "Date: newest first": comparator=(a,b)->Long.compare(b.file.lastModified(),a.file.lastModified()); break;
+            case "Date: oldest first": comparator=(a,b)->Long.compare(a.file.lastModified(),b.file.lastModified()); break;
+            default: comparator=(a,b)->a.file.getName().compareToIgnoreCase(b.file.getName()); break;
+        }
+        packages.sort(comparator); renderPackageRows();
+    }
+    private void applyPackageFilters() {
+        if(packageList==null)return;
+        String query=pkgSearchInput==null?"":pkgSearchInput.getText().toString().trim().toLowerCase(Locale.ROOT);
+        int shown=0;
+        for(int i=0;i<packageChecks.size();i++) {
+            PkgEntry e=packages.get(i); CheckBox check=packageChecks.get(i);
+            View row=(View)check.getParent();
+            String name=e.file.getName().toLowerCase(Locale.ROOT);
+            String upper=name.toUpperCase(Locale.ROOT);
+            boolean type=pkgFilter.equals("All") ||
+                (pkgFilter.equals("Updates") && (upper.contains("-A0") || upper.contains("UPDATE"))) ||
+                (pkgFilter.equals("DLC") && (upper.contains("-D") || upper.contains("DLC"))) ||
+                (pkgFilter.equals("Games / applications") && !(upper.contains("-A0") || upper.contains("UPDATE") || upper.contains("-D") || upper.contains("DLC")));
+            boolean visible=type && name.contains(query);
+            row.setVisibility(visible?View.VISIBLE:View.GONE);
+            if(visible)shown++;
+        }
+        if(packages.isEmpty()) return;
+        if(shown==0 && packageList.getChildCount()==0) packageList.addView(text("No matching packages."));
     }
     private void scanRecursive(File dir,ArrayList<PkgEntry> found,Set<String> hashes) {
         File[] children=dir.listFiles(); if(children==null)return;

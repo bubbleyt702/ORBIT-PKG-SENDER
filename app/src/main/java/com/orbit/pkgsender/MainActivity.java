@@ -9,6 +9,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
@@ -63,6 +65,11 @@ public class MainActivity extends Activity {
     private Button accessButton, scanButton, addQueueButton, testPs4Button, autoConnectButton;
     private EditText ps4AddressInput;
     private TextView ps4ConnectionStatus;
+    private LinearLayout historyList;
+    private final ArrayList<String> transferHistory = new ArrayList<>();
+    private final Handler reconnectHandler = new Handler(Looper.getMainLooper());
+    private boolean reconnectSearchRunning = false;
+    private final Runnable reconnectCheck = new Runnable() { @Override public void run() { if (!serverRunning && !reconnectSearchRunning && ps4ConnectionStatus != null && ps4ConnectionStatus.getText().toString().toLowerCase(Locale.ROOT).contains("not found")) autoFindPs4(); reconnectHandler.postDelayed(this, 20000); } };
     private File downloadsDir;
     private Button startTransferButton, stopServerButton;
     private volatile ServerSocket pkgServer;
@@ -74,10 +81,12 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         loadQueue();
+        loadTransferHistory();
         buildUi();
         refreshPermissionState();
         renderQueue();
         autoFindPs4();
+        reconnectHandler.postDelayed(reconnectCheck, 20000);
     }
 
     private void buildUi() {
@@ -129,6 +138,9 @@ public class MainActivity extends Activity {
         TextView qTitle = text("Transfer queue"); qTitle.setTextSize(18); qTitle.setTypeface(null,1); root.addView(qTitle);
         queueStatus = text("0 packages queued"); root.addView(queueStatus);
         queueList = new LinearLayout(this); queueList.setOrientation(LinearLayout.VERTICAL); root.addView(queueList);
+        TextView historyTitle = text("Recent transfer history (latest 50)"); historyTitle.setTextSize(18); historyTitle.setTypeface(null,1); root.addView(historyTitle);
+        historyList = new LinearLayout(this); historyList.setOrientation(LinearLayout.VERTICAL); root.addView(historyList);
+        renderTransferHistory();
         TextView note = text("RPI sends the package to PS4 BGFT. Keep ORBIT open and connected to the same Wi-Fi until the PS4 finishes downloading.");
         note.setTextSize(12); note.setTextColor(Color.GRAY); root.addView(note);
         setContentView(scroll);
@@ -193,6 +205,7 @@ public class MainActivity extends Activity {
                 String startResponse = postJson(ps4, "/api/start_task", "{\"task_id\":" + taskId + "}");
                 if (startResponse == null || !Pattern.compile("\"status\"\\s*:\\s*\"success\"", Pattern.CASE_INSENSITIVE).matcher(startResponse).find())
                     throw new Exception("RPI registered task " + taskId + " but did not confirm start: " + startResponse);
+                addTransferHistory(entry.file.getName(), "Started • BGFT task " + taskId);
                 runOnUiThread(() -> {
                     startTransferButton.setEnabled(false);
                     stopServerButton.setEnabled(true);
@@ -201,9 +214,11 @@ public class MainActivity extends Activity {
                     queueStatus.setText("BGFT task " + taskId + " started • " + queue.size() + " package(s) remain in phone queue");
                 });
             } catch (Exception e) {
+                String detail = e.getClass().getSimpleName() + ": " + (e.getMessage() == null ? "No additional error details" : e.getMessage());
+                addTransferHistory(entry.file.getName(), "Failed • " + detail);
                 runOnUiThread(() -> {
                     startTransferButton.setEnabled(!queue.isEmpty());
-                    status.setText("Transfer not started: " + e.getMessage());
+                    status.setText("Transfer failed\nTechnical detail: " + detail);
                 });
             }
         });
@@ -346,10 +361,13 @@ public class MainActivity extends Activity {
     }
 
     private void autoFindPs4() {
+        if (reconnectSearchRunning) return;
+        reconnectSearchRunning = true;
         if (autoConnectButton != null) autoConnectButton.setEnabled(false);
         if (ps4ConnectionStatus != null) ps4ConnectionStatus.setText("Searching for your PS4 at 192.168.0.110 (Ethernet) and 192.168.0.109 (Wi-Fi)…");
         worker.execute(() -> {
-            String[] candidates = {"192.168.0.110", "192.168.0.109"};
+            String saved = getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip","");
+            String[] candidates = saved.isEmpty() ? new String[]{"192.168.0.110", "192.168.0.109"} : new String[]{saved, "192.168.0.110", "192.168.0.109"};
             String found = null;
             for (String candidate : candidates) {
                 if ("ready (API response verified)".equals(checkRpiApi(candidate))) {
@@ -359,6 +377,7 @@ public class MainActivity extends Activity {
             }
             final String address = found;
             runOnUiThread(() -> {
+                reconnectSearchRunning = false;
                 if (autoConnectButton != null) autoConnectButton.setEnabled(true);
                 if (address == null) {
                     ps4ConnectionStatus.setText("PS4 not found at either saved address. Confirm the PS4 is on and RPI is running, then retry or enter its current IP manually.");
@@ -465,6 +484,7 @@ public class MainActivity extends Activity {
             Set<String> hashes = new HashSet<>();
             scanRecursive(downloadsDir,found,hashes);
             runOnUiThread(() -> {
+                found.sort((a,b) -> a.file.getName().compareToIgnoreCase(b.file.getName()));
                 packages.addAll(found);
                 for (PkgEntry e : packages) addPackageRow(e);
                 scanButton.setEnabled(true);
@@ -534,6 +554,34 @@ public class MainActivity extends Activity {
         saveQueue(); renderQueue();
         status.setText(added+" package(s) added. Existing queue duplicates were skipped.");
     }
+    private void loadTransferHistory() {
+        Set<String> saved = getSharedPreferences(PREFS,MODE_PRIVATE).getStringSet("transfer_history",new HashSet<>());
+        if(saved!=null) transferHistory.addAll(saved);
+        transferHistory.sort((a,b)->Long.compare(parseHistoryTime(b),parseHistoryTime(a)));
+        while(transferHistory.size()>50) transferHistory.remove(transferHistory.size()-1);
+    }
+    private long parseHistoryTime(String row) { try{return Long.parseLong(row.substring(0,row.indexOf("|")));}catch(Exception e){return 0L;} }
+    private void addTransferHistory(String fileName,String result) {
+        synchronized(transferHistory) {
+            transferHistory.add(System.currentTimeMillis()+"|"+fileName+"|"+result);
+            transferHistory.sort((a,b)->Long.compare(parseHistoryTime(b),parseHistoryTime(a)));
+            while(transferHistory.size()>50) transferHistory.remove(transferHistory.size()-1);
+            getSharedPreferences(PREFS,MODE_PRIVATE).edit().putStringSet("transfer_history",new HashSet<>(transferHistory)).apply();
+        }
+        runOnUiThread(this::renderTransferHistory);
+    }
+    private void renderTransferHistory() {
+        if(historyList==null)return;
+        historyList.removeAllViews();
+        if(transferHistory.isEmpty()){historyList.addView(text("No transfers recorded yet."));return;}
+        java.text.SimpleDateFormat format=new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault());
+        for(String row:transferHistory) {
+            String[] parts=row.split("\\|",3); if(parts.length<3)continue;
+            String when; try{when=format.format(new java.util.Date(Long.parseLong(parts[0])));}catch(Exception e){when="Unknown time";}
+            TextView item=text(parts[1]+"\n"+when+" • "+parts[2]); item.setTextSize(12); historyList.addView(item);
+        }
+    }
+
     private void renderQueue() {
         if(queueList==null)return;
         queueList.removeAllViews();
@@ -647,7 +695,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(4),0,dp(4));t.setLayoutParams(p);return t;
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
-    @Override protected void onDestroy(){stopPkgServer();worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);stopPkgServer();worker.shutdownNow();super.onDestroy();}
     private static class PkgValidation {
         final boolean valid; final String message; final String contentId;
         PkgValidation(boolean ok,String msg,String id){valid=ok;message=msg;contentId=id;}

@@ -101,59 +101,115 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(20), dp(20), dp(28));
-        root.setBackgroundColor(Color.rgb(246,248,253));
+        root.setPadding(dp(16), dp(18), dp(16), dp(30));
+        root.setBackgroundColor(Color.rgb(244,247,252));
         scroll.addView(root);
-        TextView title = text("ORBIT PKG SENDER");
-        title.setTextColor(Color.rgb(12,34,115)); title.setTextSize(25); title.setTypeface(null,1);
-        root.addView(title);
-        root.addView(text("PS4 package library"));
-        TextView connectionTitle = text("PS4 connection");
-        connectionTitle.setTextSize(18); connectionTitle.setTypeface(null,1); root.addView(connectionTitle);
+
+        LinearLayout hero = card(root);
+        hero.setPadding(dp(20),dp(18),dp(20),dp(20));
+        hero.setBackground(rounded(Color.rgb(20,45,115),dp(22),Color.rgb(20,45,115),0));
+        TextView eyebrow=text("PS4 HOME NETWORK TOOL");
+        eyebrow.setTextColor(Color.rgb(190,211,255)); eyebrow.setTextSize(10); eyebrow.setTypeface(null,1);
+        hero.addView(eyebrow);
+        TextView title=text("ORBIT");
+        title.setTextColor(Color.WHITE); title.setTextSize(30); title.setTypeface(null,1);
+        hero.addView(title);
+        TextView subtitle=text("PKG SENDER  •  Manage and transfer your package library");
+        subtitle.setTextColor(Color.rgb(220,230,255)); subtitle.setTextSize(13);
+        hero.addView(subtitle);
+
+        LinearLayout connectionCard=card(root);
+        sectionTitle(connectionCard,"PS4 connection","Connect to your console on the same network.");
         ps4AddressInput = new EditText(this);
         ps4AddressInput.setSingleLine(true);
+        ps4AddressInput.setTextSize(15);
+        ps4AddressInput.setTextColor(Color.rgb(24,36,62));
+        ps4AddressInput.setHintTextColor(Color.rgb(135,146,166));
         ps4AddressInput.setHint("PS4 IP address (example: 192.168.0.100)");
         ps4AddressInput.setKeyListener(DigitsKeyListener.getInstance("0123456789."));
         ps4AddressInput.setRawInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         ps4AddressInput.setText(getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip",""));
-        root.addView(ps4AddressInput);
-        autoConnectButton = button("Find PS4 automatically");
-        autoConnectButton.setOnClickListener(v -> autoFindPs4()); root.addView(autoConnectButton);
-        testPs4Button = button("Check PS4 services manually");
-        testPs4Button.setOnClickListener(v -> testPs4Receiver()); root.addView(testPs4Button);
-        ps4ConnectionStatus = text("Not checked. Phone and PS4 should be on the same network.");
-        root.addView(ps4ConnectionStatus);
-        accessButton = button("Grant access to Downloads");
-        accessButton.setOnClickListener(v -> requestStorageAccess()); root.addView(accessButton);
-        root.addView(text("Downloads: " + downloadsDir.getAbsolutePath()));
-        scanButton = button("Scan Downloads");
-        scanButton.setOnClickListener(v -> scanDownloads()); root.addView(scanButton);
-        status = text("Grant file access once, then scan Downloads.");
-        status.setTextColor(Color.rgb(34,57,112)); root.addView(status);
-        TextView foundTitle = text("Discovered packages");
-        foundTitle.setTextSize(18); foundTitle.setTypeface(null,1); root.addView(foundTitle);
-        packageList = new LinearLayout(this); packageList.setOrientation(LinearLayout.VERTICAL); root.addView(packageList);
-        addQueueButton = button("Add selected packages to queue");
-        addQueueButton.setEnabled(false); addQueueButton.setOnClickListener(v -> addSelectedToQueue()); root.addView(addQueueButton);
-        startTransferButton = button("Start transfer to PS4");
-        startTransferButton.setEnabled(false);
-        startTransferButton.setOnClickListener(v -> startTransfer());
-        root.addView(startTransferButton);
-        stopServerButton = button("Stop PKG file server");
-        stopServerButton.setEnabled(false);
-        stopServerButton.setOnClickListener(v -> stopPkgServer());
-        root.addView(stopServerButton);
-        TextView qTitle = text("Transfer queue"); qTitle.setTextSize(18); qTitle.setTypeface(null,1); root.addView(qTitle);
-        queueStatus = text("0 packages queued"); root.addView(queueStatus);
-        queueList = new LinearLayout(this); queueList.setOrientation(LinearLayout.VERTICAL); root.addView(queueList);
-        TextView historyTitle = text("Recent transfer history (latest 50)"); historyTitle.setTextSize(18); historyTitle.setTypeface(null,1); root.addView(historyTitle);
-        historyList = new LinearLayout(this); historyList.setOrientation(LinearLayout.VERTICAL); root.addView(historyList);
+        ps4AddressInput.setPadding(dp(14),dp(12),dp(14),dp(12));
+        ps4AddressInput.setBackground(rounded(Color.rgb(247,249,253),dp(13),Color.rgb(220,226,237),dp(1)));
+        LinearLayout.LayoutParams inputParams=new LinearLayout.LayoutParams(-1,-2);
+        inputParams.setMargins(0,dp(8),0,dp(5)); connectionCard.addView(ps4AddressInput,inputParams);
+        autoConnectButton=button("Find PS4 automatically");
+        autoConnectButton.setOnClickListener(v->autoFindPs4()); connectionCard.addView(autoConnectButton);
+        testPs4Button=button("Check PS4 services");
+        testPs4Button.setOnClickListener(v->testPs4Receiver()); connectionCard.addView(testPs4Button);
+        ps4ConnectionStatus=text("Not checked. Phone and PS4 should be on the same network.");
+        infoStyle(ps4ConnectionStatus); connectionCard.addView(ps4ConnectionStatus);
+
+        LinearLayout libraryCard=card(root);
+        sectionTitle(libraryCard,"PKG library","Scan Downloads and its subfolders. Duplicate files are hidden.");
+        accessButton=button("Grant access to Downloads");
+        accessButton.setOnClickListener(v->requestStorageAccess()); libraryCard.addView(accessButton);
+        TextView folder=text("SOURCE  •  "+downloadsDir.getAbsolutePath());
+        folder.setTextSize(11); folder.setTextColor(Color.rgb(125,137,158)); libraryCard.addView(folder);
+        scanButton=button("Scan Downloads");
+        scanButton.setOnClickListener(v->scanDownloads()); libraryCard.addView(scanButton);
+        status=text("Grant file access once, then scan Downloads.");
+        infoStyle(status); libraryCard.addView(status);
+        sectionTitle(libraryCard,"Discovered packages",null);
+        packageList=new LinearLayout(this); packageList.setOrientation(LinearLayout.VERTICAL);
+        libraryCard.addView(packageList);
+        addQueueButton=button("Add selected packages to queue");
+        addQueueButton.setEnabled(false); addQueueButton.setOnClickListener(v->addSelectedToQueue());
+        libraryCard.addView(addQueueButton);
+
+        LinearLayout transferCard=card(root);
+        sectionTitle(transferCard,"Transfer","Send the first package in your fixed FIFO queue.");
+        startTransferButton=button("Start transfer to PS4");
+        startTransferButton.setEnabled(false); startTransferButton.setOnClickListener(v->startTransfer());
+        transferCard.addView(startTransferButton);
+        stopServerButton=button("Stop PKG file server");
+        stopServerButton.setEnabled(false); stopServerButton.setOnClickListener(v->stopPkgServer());
+        transferCard.addView(stopServerButton);
+
+        LinearLayout queueCard=card(root);
+        sectionTitle(queueCard,"Transfer queue","Packages are processed in the order they were added.");
+        queueStatus=text("0 packages queued"); infoStyle(queueStatus); queueCard.addView(queueStatus);
+        queueList=new LinearLayout(this); queueList.setOrientation(LinearLayout.VERTICAL);
+        queueCard.addView(queueList);
+
+        LinearLayout historyCard=card(root);
+        sectionTitle(historyCard,"Recent activity","Latest 50 transfer events.");
+        historyList=new LinearLayout(this); historyList.setOrientation(LinearLayout.VERTICAL);
+        historyCard.addView(historyList);
         renderTransferHistory();
-        TextView note = text("RPI sends the package to PS4 BGFT. Keep ORBIT open and connected to the same Wi-Fi until the PS4 finishes downloading.");
-        note.setTextSize(12); note.setTextColor(Color.GRAY); root.addView(note);
+
+        TextView note=text("RPI sends packages to PS4 BGFT. Keep ORBIT open and connected to the same Wi-Fi until the PS4 finishes downloading.");
+        note.setTextSize(11); note.setTextColor(Color.rgb(120,132,151));
+        note.setPadding(dp(5),dp(8),dp(5),dp(4)); root.addView(note);
         setContentView(scroll);
+    }
+
+    private void sectionTitle(LinearLayout parent,String title,String subtitle) {
+        TextView heading=text(title);
+        heading.setTextSize(17); heading.setTextColor(Color.rgb(24,39,73)); heading.setTypeface(null,1);
+        heading.setPadding(0,dp(2),0,0); parent.addView(heading);
+        if(subtitle!=null) {
+            TextView sub=text(subtitle); sub.setTextSize(12); sub.setTextColor(Color.rgb(125,137,158));
+            parent.addView(sub);
+        }
+    }
+
+    private void infoStyle(TextView view) {
+        view.setTextSize(12); view.setTextColor(Color.rgb(55,75,116));
+        view.setPadding(dp(12),dp(10),dp(12),dp(10));
+        view.setBackground(rounded(Color.rgb(241,245,252),dp(12),Color.rgb(230,236,247),dp(1)));
+    }
+
+    private android.graphics.drawable.GradientDrawable rounded(int color,int radius,int strokeColor,int strokeWidth) {
+        android.graphics.drawable.GradientDrawable drawable=new android.graphics.drawable.GradientDrawable();
+        drawable.setColor(color); drawable.setCornerRadius(dp(radius));
+        if(strokeWidth>0) drawable.setStroke(dp(strokeWidth),strokeColor);
+        return drawable;
     }
 
     private void refreshPermissionState() {
@@ -777,9 +833,11 @@ public class MainActivity extends Activity {
     }
     private LinearLayout card(LinearLayout parent) {
         LinearLayout c=new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(12),dp(10),dp(12),dp(10)); c.setBackgroundColor(Color.WHITE);
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(5),0,dp(5));
-        parent.addView(c,p);return c;
+        c.setPadding(dp(16),dp(15),dp(16),dp(15));
+        c.setBackground(rounded(Color.WHITE,dp(19),Color.rgb(231,236,245),dp(1)));
+        if(Build.VERSION.SDK_INT>=21) c.setElevation(dp(2));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
+        p.setMargins(0,dp(7),0,dp(7)); parent.addView(c,p); return c;
     }
     private PkgValidation validatePkg(File file) throws Exception {
         final long headerSize = 0x1000L;
@@ -854,13 +912,26 @@ public class MainActivity extends Activity {
         return String.format(Locale.ROOT,"%.2f GB",b/1073741824.0);
     }
     private Button button(String label) {
-        Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextColor(Color.WHITE);
-        b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(24,65,190)));
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(8),0,dp(5));b.setLayoutParams(p);return b;
+        Button b=new Button(this); b.setText(label); b.setAllCaps(false);
+        b.setTextColor(Color.WHITE); b.setTextSize(14); b.setTypeface(null,1);
+        b.setMinHeight(dp(48)); b.setPadding(dp(14),dp(9),dp(14),dp(9));
+        b.setBackground(rounded(Color.rgb(36,82,190),dp(14),Color.rgb(36,82,190),0));
+        if(Build.VERSION.SDK_INT>=21) {
+            b.setElevation(dp(1));
+            android.content.res.ColorStateList ripple=android.content.res.ColorStateList.valueOf(Color.rgb(100,145,235));
+            b.setForeground(new android.graphics.drawable.RippleDrawable(ripple,rounded(Color.rgb(36,82,190),dp(14),Color.rgb(36,82,190),0),null));
+        }
+        b.setAlpha(1f);
+        b.setOnTouchListener((v,event)->{ if(event.getAction()==android.view.MotionEvent.ACTION_DOWN && v.isEnabled()) v.animate().scaleX(.985f).scaleY(.985f).setDuration(70).start(); else if(event.getAction()==android.view.MotionEvent.ACTION_UP || event.getAction()==android.view.MotionEvent.ACTION_CANCEL) v.animate().scaleX(1f).scaleY(1f).setDuration(100).start(); return false; });
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
+        p.setMargins(0,dp(5),0,dp(5)); b.setLayoutParams(p); return b;
     }
     private TextView text(String value) {
-        TextView t=new TextView(this);t.setText(value);t.setTextColor(Color.rgb(55,66,89));t.setTextSize(14);
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(4),0,dp(4));t.setLayoutParams(p);return t;
+        TextView t=new TextView(this); t.setText(value);
+        t.setTextColor(Color.rgb(55,66,89)); t.setTextSize(14);
+        t.setLineSpacing(dp(2),1f);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
+        p.setMargins(0,dp(3),0,dp(3)); t.setLayoutParams(p); return t;
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
     @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);taskProgressHandler.removeCallbacks(progressPoll);stopPkgServer();worker.shutdownNow();super.onDestroy();}

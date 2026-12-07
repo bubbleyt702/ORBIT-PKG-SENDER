@@ -3,6 +3,13 @@ package com.orbit.pkgsender;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
+import android.content.pm.PackageInfo;
+import android.database.Cursor;
+import androidx.core.content.FileProvider;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -66,6 +73,11 @@ public class MainActivity extends Activity {
     private TextView status, queueStatus;
     private Button accessButton, scanButton, addQueueButton, testPs4Button, autoConnectButton, settingsButton;
     private boolean darkMode;
+    private BroadcastReceiver updateReceiver;
+    private long updateDownloadId=-1L;
+    private File pendingUpdateApk;
+    private String latestUpdateUrl="";
+    private String latestUpdateVersion="";
     private EditText ps4AddressInput;
     private TextView ps4ConnectionStatus;
     private LinearLayout historyList;
@@ -207,19 +219,155 @@ public class MainActivity extends Activity {
     private int themeColor(int lightColor,int darkColor) { return darkMode ? darkColor : lightColor; }
 
     private void openSettings() {
-        String[] modes={"Light mode","Dark mode"};
+        String[] items={"Themes","App updates"};
         new AlertDialog.Builder(this,darkMode?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert)
             .setTitle("Settings")
+            .setItems(items,(dialog,which)->{ if(which==0) openThemeSettings(); else openUpdateSettings(); })
+            .setNegativeButton("Close",null).show();
+    }
+
+    private void openThemeSettings() {
+        String[] modes={"Light mode","Dark mode"};
+        new AlertDialog.Builder(this,darkMode?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert)
+            .setTitle("Themes")
             .setSingleChoiceItems(modes,darkMode?1:0,(dialog,which)->{
                 boolean selectedDark=which==1;
                 if(selectedDark!=darkMode) {
                     getSharedPreferences(PREFS,MODE_PRIVATE).edit().putBoolean("dark_mode",selectedDark).apply();
-                    dialog.dismiss();
-                    recreate();
+                    dialog.dismiss(); recreate();
                 }
-            })
-            .setNegativeButton("Close",null)
-            .show();
+            }).setNegativeButton("Close",null).show();
+    }
+
+    private String installedVersionName() {
+        try {
+            PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
+            return info.versionName==null?"Unknown":info.versionName;
+        } catch(Exception e) { return "Unknown"; }
+    }
+
+    private void openUpdateSettings() {
+        TextView info=text("Installed version: "+installedVersionName()+"\nChecking release status…");
+        info.setPadding(dp(8),dp(8),dp(8),dp(8));
+        AlertDialog dialog=new AlertDialog.Builder(this,darkMode?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert)
+            .setTitle("App updates").setView(info)
+            .setPositiveButton("Check for updates",null)
+            .setNegativeButton("Close",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->checkForUpdates(info,dialog)));
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->checkForUpdates(info,dialog));
+        checkForUpdates(info,dialog);
+    }
+
+    private void checkForUpdates(TextView info,AlertDialog dialog) {
+        info.setText("Installed version: "+installedVersionName()+"\nChecking GitHub Releases…");
+        worker.execute(()->{
+            HttpURLConnection connection=null;
+            try {
+                connection=(HttpURLConnection)new URL("https://api.github.com/repos/bubbleyt702/ORBIT-PKG-SENDER/releases/latest").openConnection();
+                connection.setConnectTimeout(12000); connection.setReadTimeout(12000);
+                connection.setRequestProperty("Accept","application/vnd.github+json");
+                connection.setRequestProperty("User-Agent","ORBIT-PKG-SENDER");
+                if(connection.getResponseCode()!=200) throw new Exception("GitHub returned HTTP "+connection.getResponseCode());
+                ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+                try(InputStream in=connection.getInputStream()){byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)bytes.write(buf,0,n);}
+                JSONObject release=new JSONObject(bytes.toString("UTF-8"));
+                String tag=release.optString("tag_name","");
+                String url="";
+                org.json.JSONArray assets=release.optJSONArray("assets");
+                if(assets!=null) for(int i=0;i<assets.length();i++) {
+                    JSONObject asset=assets.optJSONObject(i);
+                    if(asset!=null && "app-release.apk".equals(asset.optString("name",""))) {url=asset.optString("browser_download_url","");break;}
+                }
+                if(tag.isEmpty()||url.isEmpty()) throw new Exception("Latest release does not contain app-release.apk.");
+                String latest=tag.startsWith("v")?tag.substring(1):tag;
+                String installed=installedVersionName();
+                boolean newer=compareVersions(latest,installed)>0;
+                String resultVersion=latest; String resultUrl=url;
+                runOnUiThread(()->{
+                    if(isFinishing()||!dialog.isShowing())return;
+                    latestUpdateVersion=resultVersion; latestUpdateUrl=resultUrl;
+                    if(newer) {
+                        info.setText("Installed version: "+installed+"\nNew version available: "+resultVersion);
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Download update");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->downloadLatestUpdate());
+                    } else {
+                        info.setText("Installed version: "+installed+"\nUp to date");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Check again");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->checkForUpdates(info,dialog));
+                    }
+                });
+            } catch(Exception e) {
+                String message="Installed version: "+installedVersionName()+"\nUpdate check failed: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
+                runOnUiThread(()->{if(!isFinishing()&&dialog.isShowing())info.setText(message);});
+            } finally {if(connection!=null)connection.disconnect();}
+        });
+    }
+
+    private int compareVersions(String a,String b) {
+        try {
+            String[] x=a.split("[.-]"), y=b.split("[.-]");
+            for(int i=0;i<Math.max(x.length,y.length);i++) {
+                int left=i<x.length?Integer.parseInt(x[i].replaceAll("[^0-9].*$","")):0;
+                int right=i<y.length?Integer.parseInt(y[i].replaceAll("[^0-9].*$","")):0;
+                if(left!=right)return Integer.compare(left,right);
+            }
+        } catch(Exception ignored) { return a.compareToIgnoreCase(b); }
+        return 0;
+    }
+
+    private void downloadLatestUpdate() {
+        if(latestUpdateUrl.isEmpty())return;
+        try {
+            DownloadManager manager=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);
+            DownloadManager.Request request=new DownloadManager.Request(Uri.parse(latestUpdateUrl));
+            request.setTitle("ORBIT PKG SENDER update");
+            request.setDescription("Downloading version "+latestUpdateVersion);
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalFilesDir(this,Environment.DIRECTORY_DOWNLOADS,"ORBIT-update.apk");
+            updateDownloadId=manager.enqueue(request);
+            if(updateReceiver!=null) try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}
+            updateReceiver=new BroadcastReceiver(){
+                @Override public void onReceive(Context context,Intent intent) {
+                    if(!DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction()))return;
+                    long id=intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L);
+                    if(id!=updateDownloadId)return;
+                    DownloadManager.Query query=new DownloadManager.Query().setFilterById(id);
+                    try(Cursor cursor=manager.query(query)){
+                        if(cursor!=null&&cursor.moveToFirst()&&cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))==DownloadManager.STATUS_SUCCESSFUL) {
+                            pendingUpdateApk=new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),"ORBIT-update.apk");
+                            launchDownloadedUpdate();
+                        } else {
+                            android.widget.Toast.makeText(MainActivity.this,"Update download failed. Try again.",android.widget.Toast.LENGTH_LONG).show();
+                        }
+                    }
+                    try{unregisterReceiver(this);}catch(Exception ignored){} updateReceiver=null;
+                }
+            };
+            IntentFilter filter=new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+            if(Build.VERSION.SDK_INT>=33)registerReceiver(updateReceiver,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(updateReceiver,filter);
+            android.widget.Toast.makeText(this,"Downloading ORBIT update…",android.widget.Toast.LENGTH_LONG).show();
+        } catch(Exception e) {
+            android.widget.Toast.makeText(this,"Could not start update download: "+e.getMessage(),android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void launchDownloadedUpdate() {
+        if(pendingUpdateApk==null||!pendingUpdateApk.isFile())return;
+        if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()) {
+            Intent settingsIntent=new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName()));
+            startActivity(settingsIntent);
+            android.widget.Toast.makeText(this,"Allow ORBIT to install updates, then return to ORBIT.",android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            Uri apkUri=FileProvider.getUriForFile(this,getPackageName()+".fileprovider",pendingUpdateApk);
+            Intent install=new Intent(Intent.ACTION_INSTALL_PACKAGE);
+            install.setData(apkUri); install.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(install);
+        } catch(Exception e) {
+            android.widget.Toast.makeText(this,"Could not open Android installer: "+e.getMessage(),android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     private void sectionTitle(LinearLayout parent,String title,String subtitle) {
@@ -267,7 +415,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE},REQUEST_STORAGE);
         } else refreshPermissionState();
     }
-    @Override protected void onResume() { super.onResume(); if (accessButton != null) refreshPermissionState(); }
+    @Override protected void onResume() { super.onResume(); if (accessButton != null) refreshPermissionState(); if(pendingUpdateApk!=null && Build.VERSION.SDK_INT>=26 && getPackageManager().canRequestPackageInstalls()) launchDownloadedUpdate(); }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g) {
         super.onRequestPermissionsResult(r,p,g); if (r == REQUEST_STORAGE) refreshPermissionState();
     }
@@ -966,7 +1114,7 @@ public class MainActivity extends Activity {
         p.setMargins(0,dp(3),0,dp(3)); t.setLayoutParams(p); return t;
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
-    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);taskProgressHandler.removeCallbacks(progressPoll);stopPkgServer();worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);taskProgressHandler.removeCallbacks(progressPoll);stopPkgServer();if(updateReceiver!=null)try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}worker.shutdownNow();super.onDestroy();}
     private static class PkgValidation {
         final boolean valid; final String message; final String contentId;
         PkgValidation(boolean ok,String msg,String id){valid=ok;message=msg;contentId=id;}

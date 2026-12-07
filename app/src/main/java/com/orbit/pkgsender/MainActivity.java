@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
     private long previousTransferred = -1L;
     private long previousProgressAt = 0L;
     private boolean reconnectSearchRunning = false;
-    private final Runnable reconnectCheck = new Runnable() { @Override public void run() { if (!serverRunning && !reconnectSearchRunning && ps4ConnectionStatus != null && ps4ConnectionStatus.getText().toString().toLowerCase(Locale.ROOT).contains("not found")) autoFindPs4(); reconnectHandler.postDelayed(this, 20000); } };
+    private final Runnable reconnectCheck = new Runnable() { @Override public void run() { if (!serverRunning && !reconnectSearchRunning && ps4ConnectionStatus != null && ps4ConnectionStatus.getText().toString().toLowerCase(Locale.ROOT).contains("not connected")) autoFindPs4(); reconnectHandler.postDelayed(this, 20000); } };
     private File downloadsDir;
     private Button startTransferButton, stopServerButton;
     private volatile ServerSocket pkgServer;
@@ -208,7 +208,7 @@ public class MainActivity extends Activity {
 
     private void openSettings() {
         String[] modes={"Light mode","Dark mode"};
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this,darkMode?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert)
             .setTitle("Settings")
             .setSingleChoiceItems(modes,darkMode?1:0,(dialog,which)->{
                 boolean selectedDark=which==1;
@@ -873,7 +873,7 @@ public class MainActivity extends Activity {
     private LinearLayout card(LinearLayout parent) {
         LinearLayout c=new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(dp(16),dp(15),dp(16),dp(15));
-        c.setBackground(rounded(Color.WHITE,dp(19),themeColor(Color.rgb(231,236,245),Color.rgb(48,60,81)),dp(1)));
+        c.setBackground(rounded(themeColor(Color.WHITE,Color.rgb(25,34,51)),dp(19),themeColor(Color.rgb(231,236,245),Color.rgb(48,60,81)),dp(1)));
         if(Build.VERSION.SDK_INT>=21) c.setElevation(dp(2));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
         p.setMargins(0,dp(7),0,dp(7)); parent.addView(c,p); return c;

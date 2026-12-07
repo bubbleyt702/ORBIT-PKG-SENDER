@@ -97,6 +97,8 @@ public class MainActivity extends Activity {
     private long previousTransferred = -1L;
     private long previousProgressAt = 0L;
     private boolean reconnectSearchRunning = false;
+    private boolean hasScannedLibrary = false;
+    private TextView packageEmptyState;
     private final Runnable reconnectCheck = new Runnable() { @Override public void run() { if (!serverRunning && !reconnectSearchRunning && ps4ConnectionStatus != null && ps4ConnectionStatus.getText().toString().toLowerCase(Locale.ROOT).contains("not connected")) autoFindPs4(); reconnectHandler.postDelayed(this, 20000); } };
     private File downloadsDir;
     private Button startTransferButton, stopServerButton;
@@ -211,8 +213,11 @@ public class MainActivity extends Activity {
         status=text("Grant file access once, then scan Downloads.");
         infoStyle(status); libraryCard.addView(status);
         sectionTitle(libraryCard,"Discovered packages",null);
+        Button refreshLibraryButton=button("Refresh library");
+        refreshLibraryButton.setOnClickListener(v->scanDownloads()); libraryCard.addView(refreshLibraryButton);
         packageList=new LinearLayout(this); packageList.setOrientation(LinearLayout.VERTICAL);
         libraryCard.addView(packageList);
+        packageEmptyState=text("No packages to show."); packageEmptyState.setVisibility(View.GONE); packageList.addView(packageEmptyState);
         addQueueButton=button("Add selected packages to queue");
         addQueueButton.setEnabled(false); addQueueButton.setOnClickListener(v->addSelectedToQueue());
         libraryCard.addView(addQueueButton);
@@ -229,6 +234,9 @@ public class MainActivity extends Activity {
         LinearLayout queueCard=card(root);
         sectionTitle(queueCard,"Transfer queue","Packages are processed in the order they were added.");
         queueStatus=text("0 packages queued"); infoStyle(queueStatus); queueCard.addView(queueStatus);
+        Button clearQueueButton=button("Clear queue");
+        clearQueueButton.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear the queue?").setMessage("All waiting packages will be removed. An active PS4 task is not cancelled by this action.").setNegativeButton("Cancel",null).setPositiveButton("Clear queue",(d,w)->{queue.clear();saveQueue();renderQueue();}).show());
+        queueCard.addView(clearQueueButton);
         queueList=new LinearLayout(this); queueList.setOrientation(LinearLayout.VERTICAL);
         queueCard.addView(queueList);
 
@@ -236,6 +244,9 @@ public class MainActivity extends Activity {
         sectionTitle(historyCard,"Recent activity","Latest 50 transfer events.");
         historyList=new LinearLayout(this); historyList.setOrientation(LinearLayout.VERTICAL);
         historyCard.addView(historyList);
+        Button clearHistoryButton=button("Clear activity history");
+        clearHistoryButton.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear activity history?").setMessage("This removes the saved recent activity list from this phone.").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{transferHistory.clear();getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove("transfer_history").apply();renderTransferHistory();}).show());
+        historyCard.addView(clearHistoryButton);
         renderTransferHistory();
 
         TextView note=text("RPI sends packages to PS4 BGFT. Keep ORBIT open and connected to the same Wi-Fi until the PS4 finishes downloading.");
@@ -446,7 +457,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE},REQUEST_STORAGE);
         } else refreshPermissionState();
     }
-    @Override protected void onResume() { super.onResume(); if (accessButton != null) refreshPermissionState(); if(pendingUpdateApk!=null && Build.VERSION.SDK_INT>=26 && getPackageManager().canRequestPackageInstalls()) launchDownloadedUpdate(); }
+    @Override protected void onResume() { super.onResume(); if (accessButton != null) refreshPermissionState(); if(hasScannedLibrary && hasStorageAccess() && scanButton!=null && scanButton.isEnabled()) scanDownloads(); if(pendingUpdateApk!=null && Build.VERSION.SDK_INT>=26 && getPackageManager().canRequestPackageInstalls()) launchDownloadedUpdate(); }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g) {
         super.onRequestPermissionsResult(r,p,g); if (r == REQUEST_STORAGE) refreshPermissionState();
     }
@@ -919,12 +930,14 @@ public class MainActivity extends Activity {
                 addQueueButton.setEnabled(hasValid);
                 status.setText("");
                 status.setVisibility(View.GONE);
+                hasScannedLibrary=true;
                 if (found.isEmpty()) packageList.addView(text("No .pkg files found."));
             });
         });
     }
     private void renderPackageRows() {
         packageList.removeAllViews(); packageChecks.clear();
+        packageEmptyState=text("No packages to show."); packageEmptyState.setVisibility(View.GONE); packageList.addView(packageEmptyState);
         for(PkgEntry e:packages) addPackageRow(e);
         applyPackageFilters();
     }
@@ -957,8 +970,7 @@ public class MainActivity extends Activity {
             row.setVisibility(visible?View.VISIBLE:View.GONE);
             if(visible)shown++;
         }
-        if(packages.isEmpty()) return;
-        if(shown==0 && packageList.getChildCount()==0) packageList.addView(text("No matching packages."));
+        if(packageEmptyState!=null) { packageEmptyState.setText(packages.isEmpty()?"No .pkg files found.":"No packages match your search or filter."); packageEmptyState.setVisibility(shown==0?View.VISIBLE:View.GONE); }
     }
     private void scanRecursive(File dir,ArrayList<PkgEntry> found,Set<String> hashes) {
         File[] children=dir.listFiles(); if(children==null)return;
@@ -994,8 +1006,18 @@ public class MainActivity extends Activity {
         c.setMinHeight(dp(48));
         c.setEnabled(e.validation.valid);
         card.addView(c);
+        c.setOnLongClickListener(v->{showPackageDetails(e);return true;});
+        c.setOnClickListener(v->showPackageDetails(e));
         packageChecks.add(c);
     }
+    private void showPackageDetails(PkgEntry e) {
+        String typeHint=packageHint(e.file.getName());
+        String contentId=e.validation.contentId==null||e.validation.contentId.isEmpty()?"Not identified":e.validation.contentId;
+        String titleId=extractTitleId(e.validation.contentId);
+        String details="File: "+e.file.getName()+"\nSize: "+formatSize(e.file.length())+"\nModified: "+new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(new java.util.Date(e.file.lastModified()))+"\nTitle ID: "+(titleId.isEmpty()?"Not identified":titleId)+"\nContent ID: "+contentId+"\nType: "+typeHint+"\nStructure: "+(e.validation.valid?"Passed structural checks":"Failed: "+e.validation.message)+"\n\nPackage type and title information are best-effort hints; required firmware is not currently decoded.";
+        new AlertDialog.Builder(this,darkMode?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert).setTitle("Package details").setMessage(details).setPositiveButton("Close",null).show();
+    }
+
     private void addSelectedToQueue() {
         int added=0;
         for(int i=0;i<packageChecks.size();i++) if(packageChecks.get(i).isChecked()) {

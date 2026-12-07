@@ -75,6 +75,8 @@ public class MainActivity extends Activity {
     private final ArrayList<CheckBox> packageChecks = new ArrayList<>();
     private final ArrayList<PkgEntry> queue = new ArrayList<>();
     private LinearLayout root, packageList, queueList;
+    private LinearLayout dashboardPage, libraryPage, activityPage;
+    private Button homeTabButton, libraryTabButton, activityTabButton;
     private EditText pkgSearchInput;
     private String pkgFilter="All", pkgSort="Name A–Z";
     private TextView status, queueStatus;
@@ -172,7 +174,30 @@ public class MainActivity extends Activity {
         subtitle.setTextColor(Color.rgb(220,230,255)); subtitle.setTextSize(13);
         hero.addView(subtitle);
 
-        LinearLayout connectionCard=card(root);
+        LinearLayout navigation=new LinearLayout(this);
+        navigation.setOrientation(LinearLayout.HORIZONTAL);
+        navigation.setPadding(dp(4),dp(4),dp(4),dp(4));
+        navigation.setBackground(rounded(themeColor(Color.rgb(229,235,246),Color.rgb(25,34,51)),dp(16),themeColor(Color.rgb(229,235,246),Color.rgb(25,34,51)),0));
+        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2);
+        navParams.setMargins(0,dp(8),0,dp(8));
+        root.addView(navigation,navParams);
+        homeTabButton=navButton("Home");
+        libraryTabButton=navButton("Library");
+        activityTabButton=navButton("Activity");
+        navigation.addView(homeTabButton,new LinearLayout.LayoutParams(0,dp(44),1f));
+        navigation.addView(libraryTabButton,new LinearLayout.LayoutParams(0,dp(44),1f));
+        navigation.addView(activityTabButton,new LinearLayout.LayoutParams(0,dp(44),1f));
+
+        dashboardPage=new LinearLayout(this); dashboardPage.setOrientation(LinearLayout.VERTICAL); root.addView(dashboardPage);
+        libraryPage=new LinearLayout(this); libraryPage.setOrientation(LinearLayout.VERTICAL); root.addView(libraryPage);
+        activityPage=new LinearLayout(this); activityPage.setOrientation(LinearLayout.VERTICAL); root.addView(activityPage);
+
+        homeTabButton.setOnClickListener(v->showMainPage(0));
+        libraryTabButton.setOnClickListener(v->showMainPage(1));
+        activityTabButton.setOnClickListener(v->showMainPage(2));
+        showMainPage(0);
+
+        LinearLayout connectionCard=card(dashboardPage);
         sectionTitle(connectionCard,"PS4 connection","Connect to your console on the same network.");
         ps4AddressInput = new EditText(this);
         ps4AddressInput.setSingleLine(true);
@@ -194,7 +219,7 @@ public class MainActivity extends Activity {
         ps4ConnectionStatus=text("Not connected");
         infoStyle(ps4ConnectionStatus); connectionCard.addView(ps4ConnectionStatus);
 
-        LinearLayout libraryCard=card(root);
+        LinearLayout libraryCard=card(libraryPage);
         sectionTitle(libraryCard,"PKG library","Scan Downloads and its subfolders. Duplicate files are hidden.");
         accessButton=button("Grant access to Downloads");
         accessButton.setOnClickListener(v->requestStorageAccess()); libraryCard.addView(accessButton);
@@ -237,7 +262,7 @@ public class MainActivity extends Activity {
         addQueueButton.setEnabled(false); addQueueButton.setOnClickListener(v->addSelectedToQueue());
         libraryCard.addView(addQueueButton);
 
-        LinearLayout transferCard=card(root);
+        LinearLayout transferCard=card(dashboardPage);
         sectionTitle(transferCard,"Transfer","Send the first package in your fixed FIFO queue.");
         startTransferButton=button("Start transfer to PS4");
         startTransferButton.setEnabled(false); startTransferButton.setOnClickListener(v->startTransfer());
@@ -258,7 +283,7 @@ public class MainActivity extends Activity {
         cancelTransferButton.setOnClickListener(v->confirmCancelActiveTask());
         transferCard.addView(cancelTransferButton);
 
-        LinearLayout queueCard=card(root);
+        LinearLayout queueCard=card(dashboardPage);
         sectionTitle(queueCard,"Transfer queue","Packages are processed in the order they were added.");
         queueStatus=text("0 packages queued"); infoStyle(queueStatus); queueCard.addView(queueStatus);
         Button clearQueueButton=button("Clear queue");
@@ -267,7 +292,7 @@ public class MainActivity extends Activity {
         queueList=new LinearLayout(this); queueList.setOrientation(LinearLayout.VERTICAL);
         queueCard.addView(queueList);
 
-        LinearLayout historyCard=card(root);
+        LinearLayout historyCard=card(activityPage);
         sectionTitle(historyCard,"Recent activity","Latest 50 transfer events.");
         historyList=new LinearLayout(this); historyList.setOrientation(LinearLayout.VERTICAL);
         historyCard.addView(historyList);
@@ -276,7 +301,7 @@ public class MainActivity extends Activity {
         historyCard.addView(clearHistoryButton);
         renderTransferHistory();
 
-        LinearLayout completedCard=card(root);
+        LinearLayout completedCard=card(activityPage);
         sectionTitle(completedCard,"Completed downloads","Packages whose PS4 BGFT download reached completion. This does not confirm installation.");
         completedHistoryList=new LinearLayout(this); completedHistoryList.setOrientation(LinearLayout.VERTICAL);
         completedCard.addView(completedHistoryList);
@@ -287,8 +312,29 @@ public class MainActivity extends Activity {
 
         TextView note=text("RPI sends packages to PS4 BGFT. The foreground transfer service keeps the phone file server available while the PS4 downloads.");
         note.setTextSize(11); note.setTextColor(themeColor(Color.rgb(120,132,151),Color.rgb(151,164,186)));
-        note.setPadding(dp(5),dp(8),dp(5),dp(4)); root.addView(note);
+        note.setPadding(dp(5),dp(8),dp(5),dp(4)); dashboardPage.addView(note);
         setContentView(scroll);
+    }
+
+    private Button navButton(String label) {
+        Button b=new Button(this);
+        b.setText(label); b.setAllCaps(false); b.setTextSize(13); b.setTypeface(null,1);
+        b.setMinHeight(dp(44)); b.setPadding(dp(4),0,dp(4),0);
+        b.setBackground(rounded(Color.TRANSPARENT,dp(12),Color.TRANSPARENT,0));
+        return b;
+    }
+
+    private void showMainPage(int page) {
+        if(dashboardPage==null || libraryPage==null || activityPage==null)return;
+        dashboardPage.setVisibility(page==0?View.VISIBLE:View.GONE);
+        libraryPage.setVisibility(page==1?View.VISIBLE:View.GONE);
+        activityPage.setVisibility(page==2?View.VISIBLE:View.GONE);
+        Button[] tabs={homeTabButton,libraryTabButton,activityTabButton};
+        for(int i=0;i<tabs.length;i++) {
+            boolean selected=i==page;
+            tabs[i].setTextColor(selected?Color.WHITE:themeColor(Color.rgb(72,86,111),Color.rgb(177,190,211)));
+            tabs[i].setBackground(rounded(selected?Color.rgb(36,82,190):Color.TRANSPARENT,dp(12),selected?Color.rgb(36,82,190):Color.TRANSPARENT,0));
+        }
     }
 
     private int themeColor(int lightColor,int darkColor) { return darkMode ? darkColor : lightColor; }

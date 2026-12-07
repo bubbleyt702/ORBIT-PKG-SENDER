@@ -2,6 +2,7 @@ package com.orbit.pkgsender;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -63,7 +64,8 @@ public class MainActivity extends Activity {
     private final ArrayList<PkgEntry> queue = new ArrayList<>();
     private LinearLayout root, packageList, queueList;
     private TextView status, queueStatus;
-    private Button accessButton, scanButton, addQueueButton, testPs4Button, autoConnectButton;
+    private Button accessButton, scanButton, addQueueButton, testPs4Button, autoConnectButton, settingsButton;
+    private boolean darkMode;
     private EditText ps4AddressInput;
     private TextView ps4ConnectionStatus;
     private LinearLayout historyList;
@@ -88,6 +90,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        darkMode = getSharedPreferences(PREFS,MODE_PRIVATE).getBoolean("dark_mode",false);
         downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         loadQueue();
         loadTransferHistory();
@@ -107,15 +110,27 @@ public class MainActivity extends Activity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(18), dp(16), dp(30));
-        root.setBackgroundColor(Color.rgb(244,247,252));
+        root.setBackgroundColor(themeColor(Color.rgb(244,247,252),Color.rgb(13,18,30)));
         scroll.addView(root);
 
         LinearLayout hero = card(root);
         hero.setPadding(dp(20),dp(18),dp(20),dp(20));
-        hero.setBackground(rounded(Color.rgb(20,45,115),dp(22),Color.rgb(20,45,115),0));
+        hero.setBackground(rounded(themeColor(Color.rgb(20,45,115),Color.rgb(22,32,57)),dp(22),themeColor(Color.rgb(20,45,115),Color.rgb(22,32,57)),0));
+        LinearLayout heroTop = new LinearLayout(this);
+        heroTop.setOrientation(LinearLayout.HORIZONTAL);
+        heroTop.setGravity(android.view.Gravity.CENTER_VERTICAL);
         TextView eyebrow=text("PS4 HOME NETWORK TOOL");
         eyebrow.setTextColor(Color.rgb(190,211,255)); eyebrow.setTextSize(10); eyebrow.setTypeface(null,1);
-        hero.addView(eyebrow);
+        LinearLayout.LayoutParams eyebrowParams=new LinearLayout.LayoutParams(0,-2,1f);
+        heroTop.addView(eyebrow,eyebrowParams);
+        settingsButton=button("Settings");
+        settingsButton.setTextSize(12);
+        LinearLayout.LayoutParams settingsParams=new LinearLayout.LayoutParams(-2,dp(40));
+        settingsParams.setMargins(dp(8),0,0,0);
+        settingsButton.setLayoutParams(settingsParams);
+        settingsButton.setOnClickListener(v->openSettings());
+        heroTop.addView(settingsButton);
+        hero.addView(heroTop);
         TextView title=text("ORBIT");
         title.setTextColor(Color.WHITE); title.setTextSize(30); title.setTypeface(null,1);
         hero.addView(title);
@@ -128,21 +143,21 @@ public class MainActivity extends Activity {
         ps4AddressInput = new EditText(this);
         ps4AddressInput.setSingleLine(true);
         ps4AddressInput.setTextSize(15);
-        ps4AddressInput.setTextColor(Color.rgb(24,36,62));
-        ps4AddressInput.setHintTextColor(Color.rgb(135,146,166));
+        ps4AddressInput.setTextColor(themeColor(Color.rgb(24,36,62),Color.rgb(230,236,248)));
+        ps4AddressInput.setHintTextColor(themeColor(Color.rgb(135,146,166),Color.rgb(145,157,179)));
         ps4AddressInput.setHint("PS4 IP address (example: 192.168.0.100)");
         ps4AddressInput.setKeyListener(DigitsKeyListener.getInstance("0123456789."));
         ps4AddressInput.setRawInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         ps4AddressInput.setText(getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip",""));
         ps4AddressInput.setPadding(dp(14),dp(12),dp(14),dp(12));
-        ps4AddressInput.setBackground(rounded(Color.rgb(247,249,253),dp(13),Color.rgb(220,226,237),dp(1)));
+        ps4AddressInput.setBackground(rounded(themeColor(Color.rgb(247,249,253),Color.rgb(25,34,51)),dp(13),themeColor(Color.rgb(220,226,237),Color.rgb(52,65,88)),dp(1)));
         LinearLayout.LayoutParams inputParams=new LinearLayout.LayoutParams(-1,-2);
         inputParams.setMargins(0,dp(8),0,dp(5)); connectionCard.addView(ps4AddressInput,inputParams);
         autoConnectButton=button("Find PS4 automatically");
         autoConnectButton.setOnClickListener(v->autoFindPs4()); connectionCard.addView(autoConnectButton);
         testPs4Button=button("Check PS4 services");
         testPs4Button.setOnClickListener(v->testPs4Receiver()); connectionCard.addView(testPs4Button);
-        ps4ConnectionStatus=text("Not checked. Phone and PS4 should be on the same network.");
+        ps4ConnectionStatus=text("Not connected");
         infoStyle(ps4ConnectionStatus); connectionCard.addView(ps4ConnectionStatus);
 
         LinearLayout libraryCard=card(root);
@@ -150,7 +165,7 @@ public class MainActivity extends Activity {
         accessButton=button("Grant access to Downloads");
         accessButton.setOnClickListener(v->requestStorageAccess()); libraryCard.addView(accessButton);
         TextView folder=text("SOURCE  •  "+downloadsDir.getAbsolutePath());
-        folder.setTextSize(11); folder.setTextColor(Color.rgb(125,137,158)); libraryCard.addView(folder);
+        folder.setTextSize(11); folder.setTextColor(themeColor(Color.rgb(125,137,158),Color.rgb(151,164,186))); libraryCard.addView(folder);
         scanButton=button("Scan Downloads");
         scanButton.setOnClickListener(v->scanDownloads()); libraryCard.addView(scanButton);
         status=text("Grant file access once, then scan Downloads.");
@@ -184,25 +199,43 @@ public class MainActivity extends Activity {
         renderTransferHistory();
 
         TextView note=text("RPI sends packages to PS4 BGFT. Keep ORBIT open and connected to the same Wi-Fi until the PS4 finishes downloading.");
-        note.setTextSize(11); note.setTextColor(Color.rgb(120,132,151));
+        note.setTextSize(11); note.setTextColor(themeColor(Color.rgb(120,132,151),Color.rgb(151,164,186)));
         note.setPadding(dp(5),dp(8),dp(5),dp(4)); root.addView(note);
         setContentView(scroll);
     }
 
+    private int themeColor(int lightColor,int darkColor) { return darkMode ? darkColor : lightColor; }
+
+    private void openSettings() {
+        String[] modes={"Light mode","Dark mode"};
+        new AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setSingleChoiceItems(modes,darkMode?1:0,(dialog,which)->{
+                boolean selectedDark=which==1;
+                if(selectedDark!=darkMode) {
+                    getSharedPreferences(PREFS,MODE_PRIVATE).edit().putBoolean("dark_mode",selectedDark).apply();
+                    dialog.dismiss();
+                    recreate();
+                }
+            })
+            .setNegativeButton("Close",null)
+            .show();
+    }
+
     private void sectionTitle(LinearLayout parent,String title,String subtitle) {
         TextView heading=text(title);
-        heading.setTextSize(17); heading.setTextColor(Color.rgb(24,39,73)); heading.setTypeface(null,1);
+        heading.setTextSize(17); heading.setTextColor(themeColor(Color.rgb(24,39,73),Color.rgb(232,238,250))); heading.setTypeface(null,1);
         heading.setPadding(0,dp(2),0,0); parent.addView(heading);
         if(subtitle!=null) {
-            TextView sub=text(subtitle); sub.setTextSize(12); sub.setTextColor(Color.rgb(125,137,158));
+            TextView sub=text(subtitle); sub.setTextSize(12); sub.setTextColor(themeColor(Color.rgb(125,137,158),Color.rgb(151,164,186)));
             parent.addView(sub);
         }
     }
 
     private void infoStyle(TextView view) {
-        view.setTextSize(12); view.setTextColor(Color.rgb(55,75,116));
+        view.setTextSize(12); view.setTextColor(themeColor(Color.rgb(55,75,116),Color.rgb(194,205,224)));
         view.setPadding(dp(12),dp(10),dp(12),dp(10));
-        view.setBackground(rounded(Color.rgb(241,245,252),dp(12),Color.rgb(230,236,247),dp(1)));
+        view.setBackground(rounded(themeColor(Color.rgb(241,245,252),Color.rgb(27,37,56)),dp(12),themeColor(Color.rgb(230,236,247),Color.rgb(49,62,84)),dp(1)));
     }
 
     private android.graphics.drawable.GradientDrawable rounded(int color,int radius,int strokeColor,int strokeWidth) {
@@ -243,7 +276,7 @@ public class MainActivity extends Activity {
     private void startTransfer() {
         if (queue.isEmpty()) { status.setText("Queue is empty."); return; }
         String ps4 = ps4AddressInput.getText().toString().trim();
-        if (!isValidIpv4(ps4)) { ps4ConnectionStatus.setText("Enter a valid PS4 IPv4 address."); return; }
+        if (!isValidIpv4(ps4)) { ps4ConnectionStatus.setText("Not connected"); return; }
         PkgEntry entry = queue.get(0);
         if (!entry.file.isFile()) { status.setText("The queued PKG file no longer exists."); return; }
         startTransferButton.setEnabled(false);
@@ -287,7 +320,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     startTransferButton.setEnabled(false);
                     stopServerButton.setEnabled(true);
-                    ps4ConnectionStatus.setText("RPI accepted the package. BGFT task ID: " + taskId);
+                    ps4ConnectionStatus.setText("Connected");
                     status.setText("Transfer started: " + (activeTaskTitle.isEmpty()?entry.file.getName():activeTaskTitle+" • "+entry.file.getName()) + "\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\nKeep ORBIT open until the PS4 finishes downloading.");
                     queueStatus.setText("BGFT task " + taskId + " started • monitoring PS4 download progress");
                     taskProgressHandler.removeCallbacks(progressPoll);
@@ -579,7 +612,7 @@ public class MainActivity extends Activity {
         if (reconnectSearchRunning) return;
         reconnectSearchRunning = true;
         if (autoConnectButton != null) autoConnectButton.setEnabled(false);
-        if (ps4ConnectionStatus != null) ps4ConnectionStatus.setText("Searching for your PS4 at 192.168.0.110 (Ethernet) and 192.168.0.109 (Wi-Fi)…");
+        if (ps4ConnectionStatus != null) ps4ConnectionStatus.setText("Connecting…");
         worker.execute(() -> {
             String saved = getSharedPreferences(PREFS,MODE_PRIVATE).getString("ps4_ip","");
             String[] candidates = saved.isEmpty() ? new String[]{"192.168.0.110", "192.168.0.109"} : new String[]{saved, "192.168.0.110", "192.168.0.109"};
@@ -595,12 +628,12 @@ public class MainActivity extends Activity {
                 reconnectSearchRunning = false;
                 if (autoConnectButton != null) autoConnectButton.setEnabled(true);
                 if (address == null) {
-                    ps4ConnectionStatus.setText("PS4 not found at either saved address. Confirm the PS4 is on and RPI is running, then retry or enter its current IP manually.");
+                    ps4ConnectionStatus.setText("Not connected");
                     return;
                 }
                 ps4AddressInput.setText(address);
                 getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("ps4_ip",address).apply();
-                ps4ConnectionStatus.setText("PS4 found at " + address + ". Checking services…");
+                ps4ConnectionStatus.setText("Connected");
                 testPs4Receiver();
             });
         });
@@ -614,17 +647,14 @@ public class MainActivity extends Activity {
         }
         getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("ps4_ip",address).apply();
         testPs4Button.setEnabled(false);
-        ps4ConnectionStatus.setText("Checking RPI API and GoldHEN payload-server status…");
+        ps4ConnectionStatus.setText("Connecting…");
         worker.execute(() -> {
             String rpi = checkRpiApi(address);
             String etaHen = checkEtaHen(address);
             String goldHen = checkGoldHenPayloadServer(address);
             runOnUiThread(() -> {
                 testPs4Button.setEnabled(true);
-                String bgftText = goldHen.startsWith("READY")
-                    ? "GoldHEN payload server is ready. The ORBIT BGFT payload sender is not integrated yet."
-                    : "GoldHEN payload server is not reporting ready. BGFT fallback is unavailable.";
-                ps4ConnectionStatus.setText("RPI: " + rpi + "\netaHEN: " + etaHen + "\nGoldHEN payload server: " + goldHen + "\n" + bgftText);
+                ps4ConnectionStatus.setText("ready (API response verified)".equals(rpi) ? "Connected" : "Not connected");
             });
         });
     }
@@ -737,7 +767,7 @@ public class MainActivity extends Activity {
     }
     private void addPackageRow(PkgEntry e) {
         LinearLayout card=card(packageList);
-        CheckBox c=new CheckBox(this); c.setText(e.file.getName()); c.setTextColor(Color.rgb(25,36,62)); c.setTextSize(14);
+        CheckBox c=new CheckBox(this); c.setText(e.file.getName()); c.setTextColor(themeColor(Color.rgb(25,36,62),Color.rgb(230,236,248))); c.setTextSize(14);
         c.setTypeface(null,1);
         if(Build.VERSION.SDK_INT>=21) c.setButtonTintList(android.content.res.ColorStateList.valueOf(Color.rgb(43,91,194)));
         c.setMinHeight(dp(42));
@@ -750,7 +780,7 @@ public class MainActivity extends Activity {
         detail.setTextSize(12); card.addView(detail);
         TextView validation=text((e.validation.valid?"VALID PS4 PKG STRUCTURE":"INVALID / INCOMPLETE PKG")+" • "+e.validation.message);
         validation.setTextSize(12);
-        validation.setTextColor(e.validation.valid?Color.rgb(20,125,75):Color.rgb(180,45,45));
+        validation.setTextColor(e.validation.valid?themeColor(Color.rgb(20,125,75),Color.rgb(93,205,151)):themeColor(Color.rgb(180,45,45),Color.rgb(255,125,125)));
         card.addView(validation);
         if(e.validation.valid && !e.validation.contentId.isEmpty()) {
             TextView content=text("Content ID: "+e.validation.contentId);
@@ -799,9 +829,9 @@ public class MainActivity extends Activity {
             String[] parts=row.split("\\|",3); if(parts.length<3)continue;
             String when; try{when=format.format(new java.util.Date(Long.parseLong(parts[0])));}catch(Exception e){when="Unknown time";}
             LinearLayout itemCard=card(historyList);
-            TextView item=text(parts[1]); item.setTextColor(Color.rgb(31,47,80)); item.setTypeface(null,1);
+            TextView item=text(parts[1]); item.setTextColor(themeColor(Color.rgb(31,47,80),Color.rgb(230,236,248))); item.setTypeface(null,1);
             itemCard.addView(item);
-            TextView meta=text(when+"  •  "+parts[2]); meta.setTextSize(11); meta.setTextColor(Color.rgb(119,132,154));
+            TextView meta=text(when+"  •  "+parts[2]); meta.setTextSize(11); meta.setTextColor(themeColor(Color.rgb(119,132,154),Color.rgb(151,164,186)));
             itemCard.addView(meta);
         }
     }
@@ -816,9 +846,9 @@ public class MainActivity extends Activity {
             PkgEntry e=queue.get(i); final PkgEntry target=e;
             LinearLayout row=card(queueList);
             TextView name=text((i+1)+".  "+e.file.getName());
-            name.setTextColor(Color.rgb(27,42,75)); name.setTypeface(null,1); row.addView(name);
+            name.setTextColor(themeColor(Color.rgb(27,42,75),Color.rgb(230,236,248))); name.setTypeface(null,1); row.addView(name);
             TextView detail=text(formatSize(e.file.length())+"  •  Waiting");
-            detail.setTextSize(12); detail.setTextColor(Color.rgb(112,127,151)); row.addView(detail);
+            detail.setTextSize(12); detail.setTextColor(themeColor(Color.rgb(112,127,151),Color.rgb(151,164,186))); row.addView(detail);
             Button remove=button("Remove from queue");
             remove.setOnClickListener(v->{queue.remove(target);saveQueue();renderQueue();});
             row.addView(remove);
@@ -843,7 +873,7 @@ public class MainActivity extends Activity {
     private LinearLayout card(LinearLayout parent) {
         LinearLayout c=new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(dp(16),dp(15),dp(16),dp(15));
-        c.setBackground(rounded(Color.WHITE,dp(19),Color.rgb(231,236,245),dp(1)));
+        c.setBackground(rounded(Color.WHITE,dp(19),themeColor(Color.rgb(231,236,245),Color.rgb(48,60,81)),dp(1)));
         if(Build.VERSION.SDK_INT>=21) c.setElevation(dp(2));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
         p.setMargins(0,dp(7),0,dp(7)); parent.addView(c,p); return c;
@@ -937,7 +967,7 @@ public class MainActivity extends Activity {
     }
     private TextView text(String value) {
         TextView t=new TextView(this); t.setText(value);
-        t.setTextColor(Color.rgb(55,66,89)); t.setTextSize(14);
+        t.setTextColor(themeColor(Color.rgb(55,66,89),Color.rgb(210,219,235))); t.setTextSize(14);
         t.setLineSpacing(dp(2),1f);
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
         p.setMargins(0,dp(3),0,dp(3)); t.setLayoutParams(p); return t;

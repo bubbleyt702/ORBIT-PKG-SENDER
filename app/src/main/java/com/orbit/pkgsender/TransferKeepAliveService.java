@@ -25,9 +25,7 @@ public class TransferKeepAliveService extends Service {
     }
 
     public static void stop(Context context) {
-        Intent intent = new Intent(context, TransferKeepAliveService.class);
-        intent.setAction(ACTION_STOP);
-        context.startService(intent);
+        context.stopService(new Intent(context, TransferKeepAliveService.class));
     }
 
     private void ensureChannel() {

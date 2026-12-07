@@ -99,6 +99,7 @@ public class MainActivity extends Activity {
     private String activeTaskPhoneIp = "";
     private String activeTaskTitle = "";
     private boolean progressPollRunning = false;
+    private volatile boolean transferStartupInProgress = false;
     private boolean activeTaskPaused = false;
     private int progressRetryCount = 0;
     private Button pauseTransferButton, resumeTransferButton, cancelTransferButton;
@@ -556,6 +557,7 @@ public class MainActivity extends Activity {
         PkgEntry entry = queue.get(0);
         if (!entry.file.isFile()) { status.setText("The queued PKG file no longer exists."); return; }
         startTransferButton.setEnabled(false);
+        transferStartupInProgress=true;
         requestNotificationPermissionIfNeeded();
         try { TransferKeepAliveService.start(this,entry.file.getName()); }
         catch(Exception serviceError) { startTransferButton.setEnabled(!queue.isEmpty()); status.setText("Could not start background transfer service: "+serviceError.getMessage()); return; }
@@ -586,6 +588,7 @@ public class MainActivity extends Activity {
                 String startResponse = startBgftTaskWithRetry(ps4,taskId);
                 if (!rpiActionSucceeded(startResponse)) throw new Exception("RPI registered task " + taskId + " but could not confirm start after safe retries. The existing task was saved for recovery; ORBIT will not register a duplicate. Last response: " + startResponse);
                 activeTaskId = taskId;
+                transferStartupInProgress=false;
                 activeTaskPaused = false;
                 progressRetryCount = 0;
                 activeTaskHash = entry.sha256;
@@ -612,6 +615,7 @@ public class MainActivity extends Activity {
                     taskProgressHandler.post(progressPoll);
                 });
             } catch (Exception e) {
+                transferStartupInProgress=false;
                 String detail = e.getClass().getSimpleName() + ": " + (e.getMessage() == null ? "No additional error details" : e.getMessage());
                 addTransferHistory(entry.file.getName(), "Failed • " + detail);
                 runOnUiThread(() -> {
@@ -1481,7 +1485,7 @@ public class MainActivity extends Activity {
         p.setMargins(0,dp(3),0,dp(3)); t.setLayoutParams(p); return t;
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
-    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);if(activeTaskId<0){taskProgressHandler.removeCallbacks(progressPoll);stopPkgServer();TransferKeepAliveService.stop(this);worker.shutdownNow();}if(updateReceiver!=null)try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}super.onDestroy();}
+    @Override protected void onDestroy(){reconnectHandler.removeCallbacks(reconnectCheck);if(activeTaskId<0 && !transferStartupInProgress){taskProgressHandler.removeCallbacks(progressPoll);stopPkgServer();TransferKeepAliveService.stop(this);worker.shutdownNow();}if(updateReceiver!=null)try{unregisterReceiver(updateReceiver);}catch(Exception ignored){}super.onDestroy();}
     private static class PkgValidation {
         final boolean valid; final String message; final String contentId;
         PkgValidation(boolean ok,String msg,String id){valid=ok;message=msg;contentId=id;}

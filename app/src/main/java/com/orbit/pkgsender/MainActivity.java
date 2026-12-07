@@ -738,6 +738,9 @@ public class MainActivity extends Activity {
     private void addPackageRow(PkgEntry e) {
         LinearLayout card=card(packageList);
         CheckBox c=new CheckBox(this); c.setText(e.file.getName()); c.setTextColor(Color.rgb(25,36,62)); c.setTextSize(14);
+        c.setTypeface(null,1);
+        if(Build.VERSION.SDK_INT>=21) c.setButtonTintList(android.content.res.ColorStateList.valueOf(Color.rgb(43,91,194)));
+        c.setMinHeight(dp(42));
         c.setEnabled(e.validation.valid);
         if(!e.validation.valid) c.setText(e.file.getName()+" (not queueable)");
         card.addView(c); packageChecks.add(c);
@@ -795,7 +798,11 @@ public class MainActivity extends Activity {
         for(String row:transferHistory) {
             String[] parts=row.split("\\|",3); if(parts.length<3)continue;
             String when; try{when=format.format(new java.util.Date(Long.parseLong(parts[0])));}catch(Exception e){when="Unknown time";}
-            TextView item=text(parts[1]+"\n"+when+" • "+parts[2]); item.setTextSize(12); historyList.addView(item);
+            LinearLayout itemCard=card(historyList);
+            TextView item=text(parts[1]); item.setTextColor(Color.rgb(31,47,80)); item.setTypeface(null,1);
+            itemCard.addView(item);
+            TextView meta=text(when+"  •  "+parts[2]); meta.setTextSize(11); meta.setTextColor(Color.rgb(119,132,154));
+            itemCard.addView(meta);
         }
     }
 
@@ -808,8 +815,10 @@ public class MainActivity extends Activity {
         for(int i=0;i<queue.size();i++) {
             PkgEntry e=queue.get(i); final PkgEntry target=e;
             LinearLayout row=card(queueList);
-            row.addView(text((i+1)+". "+e.file.getName()));
-            row.addView(text(formatSize(e.file.length())+" • Waiting"));
+            TextView name=text((i+1)+".  "+e.file.getName());
+            name.setTextColor(Color.rgb(27,42,75)); name.setTypeface(null,1); row.addView(name);
+            TextView detail=text(formatSize(e.file.length())+"  •  Waiting");
+            detail.setTextSize(12); detail.setTextColor(Color.rgb(112,127,151)); row.addView(detail);
             Button remove=button("Remove from queue");
             remove.setOnClickListener(v->{queue.remove(target);saveQueue();renderQueue();});
             row.addView(remove);
@@ -919,7 +928,7 @@ public class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=21) {
             b.setElevation(dp(1));
             android.content.res.ColorStateList ripple=android.content.res.ColorStateList.valueOf(Color.rgb(100,145,235));
-            b.setForeground(new android.graphics.drawable.RippleDrawable(ripple,rounded(Color.rgb(36,82,190),dp(14),Color.rgb(36,82,190),0),null));
+            b.setForeground(new android.graphics.drawable.RippleDrawable(ripple,null,rounded(Color.rgb(36,82,190),dp(14),Color.rgb(36,82,190),0)));
         }
         b.setAlpha(1f);
         b.setOnTouchListener((v,event)->{ if(event.getAction()==android.view.MotionEvent.ACTION_DOWN && v.isEnabled()) v.animate().scaleX(.985f).scaleY(.985f).setDuration(70).start(); else if(event.getAction()==android.view.MotionEvent.ACTION_UP || event.getAction()==android.view.MotionEvent.ACTION_CANCEL) v.animate().scaleX(1f).scaleY(1f).setDuration(100).start(); return false; });

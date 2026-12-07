@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
     private BroadcastReceiver updateReceiver;
     private long updateDownloadId=-1L;
     private File pendingUpdateApk;
+    private boolean waitingForInstallPermission=false;
     private String latestUpdateUrl="";
     private String latestUpdateVersion="";
     private EditText ps4AddressInput;
@@ -352,14 +353,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if(waitingForInstallPermission && pendingUpdateApk!=null && pendingUpdateApk.isFile()) {
+            if(Build.VERSION.SDK_INT<26 || getPackageManager().canRequestPackageInstalls()) {
+                launchDownloadedUpdate();
+            }
+        }
+    }
+
     private void launchDownloadedUpdate() {
         if(pendingUpdateApk==null||!pendingUpdateApk.isFile())return;
         if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()) {
+            waitingForInstallPermission=true;
             Intent settingsIntent=new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName()));
             startActivity(settingsIntent);
-            android.widget.Toast.makeText(this,"Allow ORBIT to install updates, then return to ORBIT.",android.widget.Toast.LENGTH_LONG).show();
+            android.widget.Toast.makeText(this,"Allow ORBIT to install updates. The installer will open automatically when you return.",android.widget.Toast.LENGTH_LONG).show();
             return;
         }
+        waitingForInstallPermission=false;
         try {
             Uri apkUri=FileProvider.getUriForFile(this,getPackageName()+".fileprovider",pendingUpdateApk);
             Intent install=new Intent(Intent.ACTION_INSTALL_PACKAGE);

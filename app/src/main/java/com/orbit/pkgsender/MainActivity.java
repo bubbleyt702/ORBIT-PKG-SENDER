@@ -249,8 +249,8 @@ public class MainActivity extends Activity {
         boolean granted = hasStorageAccess();
         accessButton.setVisibility(granted ? View.GONE : View.VISIBLE);
         scanButton.setEnabled(granted);
-        status.setText(granted ? "Access granted. Ready to scan Downloads and every subfolder."
-                : "Android requires All files access to scan the complete Downloads folder.");
+        status.setVisibility(granted ? View.GONE : View.VISIBLE);
+        if (!granted) status.setText("Android requires All files access to scan the complete Downloads folder.");
     }
     private boolean hasStorageAccess() {
         if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
@@ -767,25 +767,16 @@ public class MainActivity extends Activity {
     }
     private void addPackageRow(PkgEntry e) {
         LinearLayout card=card(packageList);
-        CheckBox c=new CheckBox(this); c.setText(e.file.getName()); c.setTextColor(themeColor(Color.rgb(25,36,62),Color.rgb(230,236,248))); c.setTextSize(14);
+        CheckBox c=new CheckBox(this);
+        c.setText(e.file.getName());
+        c.setTextColor(themeColor(Color.rgb(25,36,62),Color.rgb(230,236,248)));
+        c.setTextSize(14);
         c.setTypeface(null,1);
         if(Build.VERSION.SDK_INT>=21) c.setButtonTintList(android.content.res.ColorStateList.valueOf(Color.rgb(43,91,194)));
-        c.setMinHeight(dp(42));
+        c.setMinHeight(dp(48));
         c.setEnabled(e.validation.valid);
-        if(!e.validation.valid) c.setText(e.file.getName()+" (not queueable)");
-        card.addView(c); packageChecks.add(c);
-        String titleId=extractTitleId(e.validation.contentId);
-        String metadata=titleId.isEmpty()?"Title ID unavailable from header":"Title ID: "+titleId;
-        TextView detail=text(formatSize(e.file.length())+" • "+metadata+" • "+packageHint(e.file.getName()));
-        detail.setTextSize(12); card.addView(detail);
-        TextView validation=text((e.validation.valid?"VALID PS4 PKG STRUCTURE":"INVALID / INCOMPLETE PKG")+" • "+e.validation.message);
-        validation.setTextSize(12);
-        validation.setTextColor(e.validation.valid?themeColor(Color.rgb(20,125,75),Color.rgb(93,205,151)):themeColor(Color.rgb(180,45,45),Color.rgb(255,125,125)));
-        card.addView(validation);
-        if(e.validation.valid && !e.validation.contentId.isEmpty()) {
-            TextView content=text("Content ID: "+e.validation.contentId);
-            content.setTextSize(11); card.addView(content);
-        }
+        card.addView(c);
+        packageChecks.add(c);
     }
     private void addSelectedToQueue() {
         int added=0;

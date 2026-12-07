@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
     private int activeTaskId = -1;
     private String activeTaskHash = "";
     private String activeTaskPhoneIp = "";
+    private String activeTaskTitle = "";
     private boolean progressPollRunning = false;
     private long previousTransferred = -1L;
     private long previousProgressAt = 0L;
@@ -217,11 +218,13 @@ public class MainActivity extends Activity {
                 activeTaskId = taskId;
                 activeTaskHash = entry.sha256;
                 activeTaskPhoneIp = phoneIp;
+                try { activeTaskTitle = new JSONObject(installResponse).optString("title", ""); } catch(Exception ignored) { activeTaskTitle = ""; }
                 getSharedPreferences(PREFS,MODE_PRIVATE).edit()
                     .putInt("active_task_id",taskId)
                     .putString("active_task_path",entry.file.getAbsolutePath())
                     .putString("active_task_hash",entry.sha256)
                     .putString("active_task_phone_ip",phoneIp)
+                    .putString("active_task_title",activeTaskTitle)
                     .putString("active_task_ps4_ip",ps4)
                     .apply();
                 addTransferHistory(entry.file.getName(), "Started • BGFT task " + taskId);
@@ -229,7 +232,7 @@ public class MainActivity extends Activity {
                     startTransferButton.setEnabled(false);
                     stopServerButton.setEnabled(true);
                     ps4ConnectionStatus.setText("RPI accepted the package. BGFT task ID: " + taskId);
-                    status.setText("Transfer started: " + entry.file.getName() + "\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\nKeep ORBIT open until the PS4 finishes downloading. Check PS4 Notifications for BGFT progress.");
+                    status.setText("Transfer started: " + (activeTaskTitle.isEmpty()?entry.file.getName():activeTaskTitle+" • "+entry.file.getName()) + "\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\nKeep ORBIT open until the PS4 finishes downloading.");
                     queueStatus.setText("BGFT task " + taskId + " started • monitoring PS4 download progress");
                     taskProgressHandler.removeCallbacks(progressPoll);
                     taskProgressHandler.post(progressPoll);
@@ -255,6 +258,7 @@ public class MainActivity extends Activity {
         String path=prefs.getString("active_task_path","");
         String hash=prefs.getString("active_task_hash","");
         String phoneIp=prefs.getString("active_task_phone_ip","");
+        String taskTitle=prefs.getString("active_task_title","");
         if(taskId<0 || path.isEmpty() || hash.isEmpty()) return;
         File file=new File(path);
         worker.execute(() -> {
@@ -264,7 +268,7 @@ public class MainActivity extends Activity {
                 if(currentIp==null || !currentIp.equals(phoneIp)) throw new Exception("Phone IP changed since this BGFT task was created. The existing task is preserved; ORBIT will not register it again because that could create a duplicate.");
                 servingFile=file;
                 startPkgServer();
-                activeTaskId=taskId; activeTaskHash=hash; activeTaskPhoneIp=phoneIp;
+                activeTaskId=taskId; activeTaskHash=hash; activeTaskPhoneIp=phoneIp; activeTaskTitle=taskTitle;
                 runOnUiThread(() -> {
                     stopServerButton.setEnabled(true);
                     status.setText("Recovered existing BGFT task " + taskId + ". Reconnecting to its progress; no new task will be submitted.");
@@ -365,7 +369,7 @@ public class MainActivity extends Activity {
         activeTaskId=-1; activeTaskHash=""; activeTaskPhoneIp=""; previousTransferred=-1L; previousProgressAt=0L;
         getSharedPreferences(PREFS,MODE_PRIVATE).edit()
             .remove("active_task_id").remove("active_task_path").remove("active_task_hash")
-            .remove("active_task_phone_ip").remove("active_task_ps4_ip").apply();
+            .remove("active_task_phone_ip").remove("active_task_title").remove("active_task_ps4_ip").apply();
         taskProgressHandler.removeCallbacks(progressPoll);
         stopPkgServer();
         renderQueue();
@@ -840,6 +844,7 @@ public class MainActivity extends Activity {
     }
     private String formatSize(long b) {
         if(b<1024)return b+" B"; if(b<1048576)return String.format(Locale.ROOT,"%.1f KB",b/1024.0);
+        if(b<1073741824L)return String.format(Locale.ROOT,"%.1f MB",b/1048576.0);
         return String.format(Locale.ROOT,"%.2f GB",b/1073741824.0);
     }
     private Button button(String label) {

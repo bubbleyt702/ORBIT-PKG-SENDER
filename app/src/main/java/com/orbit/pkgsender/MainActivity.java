@@ -353,15 +353,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        if(waitingForInstallPermission && pendingUpdateApk!=null && pendingUpdateApk.isFile()) {
-            if(Build.VERSION.SDK_INT<26 || getPackageManager().canRequestPackageInstalls()) {
-                launchDownloadedUpdate();
-            }
-        }
-    }
-
     private void launchDownloadedUpdate() {
         if(pendingUpdateApk==null||!pendingUpdateApk.isFile())return;
         if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()) {

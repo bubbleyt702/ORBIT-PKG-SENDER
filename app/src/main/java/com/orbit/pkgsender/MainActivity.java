@@ -188,7 +188,7 @@ public class MainActivity extends Activity {
                 int taskId = Integer.parseInt(taskMatcher.group(1));
                 if (taskId < 0) throw new Exception("PS4 reported that this package is already installed or has no new BGFT task.");
                 String startResponse = postJson(ps4, "/api/start_task", "{\"task_id\":" + taskId + "}");
-                if (startResponse == null || !Pattern.compile("\\"status\\"\\\\s*:\\\\s*\\"success\\"", Pattern.CASE_INSENSITIVE).matcher(startResponse).find())
+                if (startResponse == null || !Pattern.compile("\"status\"\\s*:\\s*\"success\"", Pattern.CASE_INSENSITIVE).matcher(startResponse).find())
                     throw new Exception("RPI registered task " + taskId + " but did not confirm start: " + startResponse);
                 runOnUiThread(() -> {
                     startTransferButton.setEnabled(false);

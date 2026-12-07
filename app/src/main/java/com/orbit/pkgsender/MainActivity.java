@@ -931,7 +931,6 @@ public class MainActivity extends Activity {
                 status.setText("");
                 status.setVisibility(View.GONE);
                 hasScannedLibrary=true;
-                if (found.isEmpty()) packageList.addView(text("No .pkg files found."));
             });
         });
     }
@@ -1007,7 +1006,9 @@ public class MainActivity extends Activity {
         c.setEnabled(e.validation.valid);
         card.addView(c);
         c.setOnLongClickListener(v->{showPackageDetails(e);return true;});
-        c.setOnClickListener(v->showPackageDetails(e));
+        Button detailsButton=button("Details");
+        detailsButton.setOnClickListener(v->showPackageDetails(e));
+        card.addView(detailsButton);
         packageChecks.add(c);
     }
     private void showPackageDetails(PkgEntry e) {

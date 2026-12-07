@@ -182,7 +182,7 @@ public class MainActivity extends Activity {
                 String installResponse = postJson(ps4, "/api/install", installBody);
                 if (installResponse == null) throw new Exception("RPI did not respond on port 12800. Confirm RPI is running on the PS4.");
                 Matcher taskMatcher = Pattern.compile("\"task_id\"\\s*:\\s*(-?\\d+)").matcher(installResponse);
-                if (!installResponse.toLowerCase(Locale.ROOT).contains("\"status\": \"success\"") && !installResponse.toLowerCase(Locale.ROOT).contains("\"status\":\"success\""))
+                if (!Pattern.compile("\\\"status\\\"\\s*:\\s*\\\"success\\\"", Pattern.CASE_INSENSITIVE).matcher(installResponse).find())
                     throw new Exception("RPI rejected the package: " + installResponse);
                 if (!taskMatcher.find()) throw new Exception("RPI response did not include a task ID: " + installResponse);
                 int taskId = Integer.parseInt(taskMatcher.group(1));
@@ -240,7 +240,7 @@ public class MainActivity extends Activity {
             Enumeration<InetAddress> addresses = ni.getInetAddresses();
             while (addresses.hasMoreElements()) {
                 InetAddress address = addresses.nextElement();
-                if (!(address instanceof Inet4Address) || address.isLoopback() || !address.isSiteLocalAddress()) continue;
+                if (!(address instanceof Inet4Address) || address.isLoopbackAddress() || !address.isSiteLocalAddress()) continue;
                 String ip = address.getHostAddress();
                 if (ni.getName().toLowerCase(Locale.ROOT).contains("wlan") || ni.getName().toLowerCase(Locale.ROOT).contains("wifi")) return ip;
                 if (fallback == null) fallback = ip;

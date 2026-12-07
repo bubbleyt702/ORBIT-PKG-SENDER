@@ -534,6 +534,7 @@ public class MainActivity extends Activity {
 
 
     private void startTransfer() {
+        if(activeTaskId>=0) { status.setText("An existing BGFT task is active. Resume, pause, or cancel it before starting another package."); return; }
         if (queue.isEmpty()) { status.setText("Queue is empty."); return; }
         String ps4 = ps4AddressInput.getText().toString().trim();
         if (!isValidIpv4(ps4)) { ps4ConnectionStatus.setText("Not connected"); return; }
@@ -736,7 +737,7 @@ public class MainActivity extends Activity {
         activeTaskId=-1; activeTaskHash=""; activeTaskPhoneIp=""; previousTransferred=-1L; previousProgressAt=0L;
         getSharedPreferences(PREFS,MODE_PRIVATE).edit()
             .remove("active_task_id").remove("active_task_path").remove("active_task_hash")
-            .remove("active_task_phone_ip").remove("active_task_title").remove("active_task_ps4_ip").apply();
+            .remove("active_task_phone_ip").remove("active_task_title").remove("active_task_ps4_ip").remove("active_task_paused").apply();
         taskProgressHandler.removeCallbacks(progressPoll);
         stopPkgServer();
         activeTaskPaused=false;
@@ -1240,7 +1241,7 @@ public class MainActivity extends Activity {
         if(queueList==null)return;
         queueList.removeAllViews();
         queueStatus.setText(queue.size()+(queue.size()==1?" package queued":" packages queued"));
-        if(startTransferButton!=null) startTransferButton.setEnabled(!queue.isEmpty());
+        if(startTransferButton!=null) startTransferButton.setEnabled(!queue.isEmpty() && activeTaskId<0);
         if(queue.isEmpty()){queueList.addView(text("Your queue is empty."));return;}
         for(int i=0;i<queue.size();i++) {
             PkgEntry e=queue.get(i); final PkgEntry target=e;

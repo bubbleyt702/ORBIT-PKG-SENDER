@@ -194,7 +194,7 @@ public class MainActivity extends Activity {
                     startTransferButton.setEnabled(false);
                     stopServerButton.setEnabled(true);
                     ps4ConnectionStatus.setText("RPI accepted the package. BGFT task ID: " + taskId);
-                    status.setText("Transfer started: " + entry.file.getName() + "\\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\\nKeep ORBIT open until the PS4 finishes downloading. Check PS4 Notifications for BGFT progress.");
+                    status.setText("Transfer started: " + entry.file.getName() + "\nPhone file server: http://" + phoneIp + ":" + PKG_SERVER_PORT + "\nKeep ORBIT open until the PS4 finishes downloading. Check PS4 Notifications for BGFT progress.");
                     queueStatus.setText("BGFT task " + taskId + " started • " + queue.size() + " package(s) remain in phone queue");
                 });
             } catch (Exception e) {
@@ -301,12 +301,12 @@ public class MainActivity extends Activity {
             }
             if (start < 0 || start >= length || end < start) { writeHttpError(out, 416, "Range Not Satisfiable"); return; }
             boolean partial = start > 0 || end < length - 1;
-            String response = (partial ? "HTTP/1.1 206 Partial Content\\r\\n" : "HTTP/1.1 200 OK\\r\\n") +
-                    "Content-Type: application/octet-stream\\r\\n" +
-                    "Accept-Ranges: bytes\\r\\n" +
-                    "Content-Length: " + (end - start + 1) + "\\r\\n" +
-                    (partial ? "Content-Range: bytes " + start + "-" + end + "/" + length + "\\r\\n" : "") +
-                    "Connection: close\\r\\n\\r\\n";
+            String response = (partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n") +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Accept-Ranges: bytes\r\n" +
+                    "Content-Length: " + (end - start + 1) + "\r\n" +
+                    (partial ? "Content-Range: bytes " + start + "-" + end + "/" + length + "\r\n" : "") +
+                    "Connection: close\r\n\r\n";
             out.write(response.getBytes(StandardCharsets.ISO_8859_1));
             if (!head) {
                 try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
@@ -327,8 +327,8 @@ public class MainActivity extends Activity {
 
     private void writeHttpError(OutputStream out, int code, String reason) throws Exception {
         byte[] body = reason.getBytes(StandardCharsets.UTF_8);
-        out.write(("HTTP/1.1 " + code + " " + reason + "\\r\\nContent-Length: " + body.length +
-                "\\r\\nConnection: close\\r\\n\\r\\n").getBytes(StandardCharsets.ISO_8859_1));
+        out.write(("HTTP/1.1 " + code + " " + reason + "\r\nContent-Length: " + body.length +
+                "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
         out.write(body); out.flush();
     }
 

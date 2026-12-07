@@ -887,7 +887,8 @@ public class MainActivity extends Activity {
                 int validCount = 0, invalidCount = 0;
                 for(PkgEntry entry:packages) { if(entry.validation.valid) { hasValid=true; validCount++; } else invalidCount++; }
                 addQueueButton.setEnabled(hasValid);
-                status.setText(found.size()+" unique PKG file(s): "+validCount+" structurally valid, "+invalidCount+" invalid. Matching SHA-256 duplicates are hidden.");
+                status.setText("");
+                status.setVisibility(View.GONE);
                 if (found.isEmpty()) packageList.addView(text("No .pkg files found."));
             });
         });
